@@ -44,8 +44,8 @@
   {
     "name": "one service refusing = code refused",
     "file": "src/app.js",
-    "from": "answers.every(([, a]) => !a.ok && a.kind === 'denied')",
-    "to": "answers.some(([, a]) => !a.ok && a.kind === 'denied')"
+    "from": "needed.every((n) => this.src[n].auth === 'denied')",
+    "to": "true"
   },
   {
     "name": "any 400 = code refused",
@@ -114,9 +114,9 @@
     "to": ""
   },
   {
-    "name": "ended alert counted",
+    "name": "closed alert counted",
     "file": "src/model.js",
-    "from": "if (alert.end !== null && alert.end <= at) return false;",
+    "from": "if (alert.status && CLOSED.test(alert.status)) return false;",
     "to": ""
   },
   {
@@ -140,8 +140,8 @@
   {
     "name": "passes read at the interval",
     "file": "src/app.js",
-    "from": "return source === 'passes' ? Math.max(interval, PASSES_MIN_INTERVAL) : interval;",
-    "to": "return interval;"
+    "from": "if (source === 'passes') return Math.max(interval, PASSES_MIN_INTERVAL);",
+    "to": ""
   },
   {
     "name": "restart reads at once",
@@ -196,5 +196,53 @@
     "file": "src/handlers.js",
     "from": "app.start(config).catch(quiet('Start'));",
     "to": "await app.start(config); await new Promise(() => {});"
+  },
+  {
+    "name": "reload goes on after a stop",
+    "file": "src/app.js",
+    "from": "if (this.stopped || gen !== this.gen) {\n      if (!this.stopped",
+    "to": "if (false) {\n      if (!this.stopped"
+  },
+  {
+    "name": "ferries replayed as new",
+    "file": "src/app.js",
+    "from": "if (replay && source === 'ferries') return;",
+    "to": ""
+  },
+  {
+    "name": "ferries at a 60 min interval",
+    "file": "src/app.js",
+    "from": "if (source === 'ferries') return Math.min(interval, FERRIES_MAX_INTERVAL);",
+    "to": ""
+  },
+  {
+    "name": "BOM refused on a 200",
+    "file": "src/wsdot.js",
+    "from": "json = JSON.parse(text.replace(/^\\uFEFF/, ''));",
+    "to": "json = JSON.parse(text);"
+  },
+  {
+    "name": "priority compared with case",
+    "file": "src/wsdot.js",
+    "from": "PRIORITIES.find((p) => p.toLowerCase() === priority?.toLowerCase()) ?? priority",
+    "to": "priority"
+  },
+  {
+    "name": "answer dropped on a config change",
+    "file": "src/app.js",
+    "from": "      this.onAnswer(source, answer);\n    }",
+    "to": "      if (gen === this.gen) this.onAnswer(source, answer);\n    }"
+  },
+  {
+    "name": "remaining sources wait an interval",
+    "file": "src/app.js",
+    "from": "        s.forceDue = true;\n      }",
+    "to": "      }"
+  },
+  {
+    "name": "scene text cut in code points",
+    "file": "src/app.js",
+    "from": "if (out.length + char.length > SCENE_TEXT_MAX) break;",
+    "to": "if ([...out].length + 1 > SCENE_TEXT_MAX) break;"
   }
 ]

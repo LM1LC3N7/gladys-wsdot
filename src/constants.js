@@ -44,6 +44,8 @@ export const REFRESH_MAX = 60;
  * minutes at most often, whatever the interval.
  */
 export const PASSES_MIN_INTERVAL = 30 * MINUTE;
+/** The ferry sailing space changes every few seconds (WSF): 15 minutes at most. */
+export const FERRIES_MAX_INTERVAL = 15 * MINUTE;
 
 /** Pauses after a 429, a 5xx or another unexpected answer, doubled, bounded. */
 export const PAUSE_429_FIRST = 10 * MINUTE;

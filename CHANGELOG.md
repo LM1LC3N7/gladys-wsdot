@@ -16,6 +16,6 @@ the notes of the version's GitHub Release.
   "New WSDOT alert in a zone" scene trigger.
 - Travel times (current and average) of up to six WSDOT routes.
 - Mountain pass reports (temperature, conditions and restrictions) of up to four passes.
-- Drive-up space of the next sailing of up to four Washington State Ferries terminals.
+- Drive-up space of the next sailing (read every 15 minutes at least) of up to four Washington State Ferries terminals.
 - Grouped reads (one request per kind of data for the whole state), a pace kept across restarts, a pause per
   kind of data on 429 and server errors, and a refused access code that stops the reads until it is changed.

@@ -419,14 +419,17 @@ test('alerts not in effect are not counted', async () => {
       const at = a.clock.wall();
       return [
         alert(1, { StartTime: wcf(at + 2 * HOUR) }, at),
-        alert(2, { EndTime: wcf(at - MINUTE) }, at),
-        alert(3, {}, at),
+        alert(2, { EventStatus: 'Closed' }, at),
+        // EndTime is an estimate: still listed past it, still counted.
+        alert(3, { EndTime: wcf(at - MINUTE) }, at),
+        alert(4, { Priority: 'highest' }, at),
       ];
     },
   });
   const t = await setup({ api });
   await t.begin();
-  assert.deepEqual(published(t.fake, ZONE('alerts')), [1]);
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [2]);
+  assert.deepEqual(published(t.fake, ZONE('high_priority')), [1], 'priority without case');
   await t.app.stop();
 });
 
@@ -673,4 +676,146 @@ test('a stop cuts the request in flight and arms nothing', async () => {
   assert.equal(t.clock.pending, 0);
   await t.wait(HOUR);
   assert.equal(api.calls.length, 1);
+});
+
+test('one service refusing while another reads (zone + passes): never a refusal', async () => {
+  const api = createApi({ passes: refusal.missing });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '', refresh_minutes: 10 };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  // Passes alone at 30 min (alerts at 30 min too, a few ms apart or not).
+  await t.wait(70 * MINUTE);
+  assert.equal(store.data.refused, null);
+  assert.ok(api.count('alerts') >= 8, `${api.count('alerts')} alert reads`);
+  assert.ok(api.count('passes') >= 2);
+  assert.equal(t.fake.connectionStatus.connected, true);
+  assert.match(t.fake.connectionStatus.message.en, /Mountain passes: Access code not accepted/);
+  await t.app.stop();
+});
+
+test('passes alone due and refused after the alerts were refused too: a refusal', async () => {
+  const api = createApi({ passes: refusal.missing, alerts: refusal.missing });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '' };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  assert.match(store.data.refused.fp, /^[0-9a-f]{2}$/);
+  await t.wait(2 * HOUR);
+  assert.equal(api.calls.length, 2);
+  await t.app.stop();
+});
+
+test('one source configured and refused: a refusal', async () => {
+  const api = createApi({ alerts: refusal.traffic });
+  const store = createMemoryStore();
+  const config = { access_code: CODE, zone1_latitude: 47.6, zone1_longitude: -122.3 };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  assert.ok(store.data.refused);
+  await t.wait(HOUR);
+  assert.equal(api.calls.length, 1);
+  await t.app.stop();
+});
+
+test('stop during a reload of an unreadable /data that stays unreadable: nothing after', async () => {
+  const store = createMemoryStore(undefined, { status: 'unreadable' });
+  const t = await setup({ store });
+  await t.app.start(CONFIG);
+  await t.wait(0);
+  let release;
+  store.holdLoad = new Promise((resolve) => (release = resolve));
+  await t.wait(10 * SECOND + 10);
+  const loads = store.loads;
+  await t.app.stop();
+  release();
+  await t.wait(0);
+  assert.equal(t.clock.pending, 0, 'nothing re-armed after the stop');
+  await t.wait(10 * MINUTE);
+  assert.equal(t.api.calls.length, 0);
+  assert.equal(store.loads, loads, 'no more reload');
+  assert.equal(t.clock.pending, 0);
+});
+
+test('stop during a reload that succeeds: no read, no timer', async () => {
+  const store = createMemoryStore(undefined, { status: 'unreadable' });
+  const t = await setup({ store });
+  await t.app.start(CONFIG);
+  await t.wait(0);
+  let release;
+  store.holdLoad = new Promise((resolve) => (release = resolve));
+  await t.wait(10 * SECOND + 10);
+  await t.app.stop();
+  store.status = undefined;
+  release();
+  await t.wait(0);
+  await t.wait(10 * MINUTE);
+  assert.equal(t.api.calls.length, 0);
+  assert.equal(t.clock.pending, 0);
+});
+
+test('a 200 answer with a BOM is read', async () => {
+  const api = createApi({
+    alerts: (a) =>
+      new Response(`\uFEFF${JSON.stringify([alert(1, {}, a.clock.wall())])}`, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          date: new Date(a.clock.wall()).toUTCString(),
+        },
+      }),
+  });
+  const t = await setup({ api });
+  await t.begin();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [1]);
+  await t.app.stop();
+});
+
+test('ferries: 15 min at most between reads, never replayed as new', async () => {
+  const t = await setup({ config: { ...CONFIG, refresh_minutes: 60 }, created: false });
+  await t.begin();
+  await t.wait(15 * MINUTE);
+  assert.equal(t.api.count('ferries'), 2);
+  assert.equal(t.api.count('alerts'), 1);
+  const terminalDevice = createdDevices(CONFIG).find(
+    (d) => d.external_id === 'ext:wsdot:terminal:7',
+  );
+  await t.fake.deviceCreated(terminalDevice);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, F('terminal', 7, 'drive_up_spaces')), []);
+  await t.app.stop();
+});
+
+test('a configuration saved during a request keeps its answer; the rest read at once', async () => {
+  let hold;
+  const api = createApi({
+    alerts: (a) => new Promise((resolve) => (hold = () => resolve([alert(1, {}, a.clock.wall())]))),
+  });
+  const t = await setup({ api });
+  await t.app.start(CONFIG);
+  await t.wait(0);
+  await t.wait(10);
+  assert.equal(api.calls.length, 1);
+  await within(t.fake.configUpdated({ ...CONFIG, zone1_name: 'Maison' }));
+  await t.wait(0);
+  hold();
+  await t.wait(0);
+  await t.wait(10 * SECOND);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [1]);
+  assert.equal(api.count('alerts'), 1, 'kept, not read again');
+  assert.equal(api.count('travel'), 1, 'the rest read at once');
+  assert.equal(api.count('ferries'), 1);
+  await t.app.stop();
+});
+
+test('scene texts bounded in UTF-16 units without cutting a character', async () => {
+  const { sceneData } = await import('../src/app.js');
+  const { readAlert } = await import('../src/wsdot.js');
+  const data = sceneData('d', {
+    alert: readAlert(alert(1, { HeadlineDescription: '\u{1F697}'.repeat(600) })),
+    distanceKm: 1,
+  });
+  assert.ok(data.headline.length <= 900);
+  assert.equal(data.headline.length % 2, 0);
 });

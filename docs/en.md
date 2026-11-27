@@ -31,17 +31,23 @@ a name works when only one WSDOT name holds it ("Snoqualmie", "Stevens"). Names 
 the status lists what was not found, or what matches several names. An id is followed even before the first read.
 
 An alert counts in a zone when its start or end point is inside the circle and it is in effect at the time of the
-WSDOT answer (started, not ended). "High priority" means a WSDOT priority of Highest or High.
+WSDOT answer: listed by WSDOT (the service sends the current alerts), not marked closed, and started. The end
+time WSDOT gives is an estimate: an alert still listed past it still counts. "High priority" means a WSDOT
+priority of Highest or High (case ignored).
 
 ## Reading pace
 
 - One request per kind of data for the **whole state** (grouped reads): adding a zone, a route or a terminal adds
   no request. Only the kinds the configuration uses are read.
-- Alerts, travel times and ferries at the interval (5 to 60 minutes, 10 by default); mountain passes every 30
-  minutes at the most often (their reports change a few times a day).
+- Alerts and travel times at the interval (5 to 60 minutes, 10 by default); ferries at the interval but every 15
+  minutes at least (their sailing space changes every few seconds); mountain passes every 30 minutes at the most
+  often (their reports change a few times a day). The interval runs from the start of one round of reads to the
+  start of the next.
 - One request at a time, 2 seconds apart. A restart, a reconnection, a saved configuration, Discovery and the test
-  button do not read sooner than the interval (the time of the last attempt is kept in `/data`); a zone added or
-  moved is evaluated against the alerts already read.
+  button do not read a kind of data sooner than its interval (the time of the last attempt is kept in `/data`); a
+  zone added or moved is evaluated against the alerts already read. A kind of data the configuration did not use
+  before is read at once. A configuration saved while a request is out keeps its answer, and the kinds not read
+  yet in that round are read at once.
 - A 429 (too many requests), a server error or another unexpected answer pauses that kind of data only, 2
   minutes first (10 for a 429), doubled up to 6 hours, or longer when WSDOT asks for it (`Retry-After`, up to 6 hours);
   the pause is kept across a restart. The other kinds go on.
@@ -59,10 +65,14 @@ Stale data is not published as new: a travel time older than 2 hours, or a pass 
 (times of WSDOT, judged against the time of its answer), is not sent; a travel time or a pass report is sent once
 per WSDOT update. A read that fails publishes nothing: Gladys keeps the last values and the status says since when.
 
+The ferry values are those of the time of the last read (15 minutes at most): they are not sent again on a
+reconnection or a device created, and when no sailing is listed Gladys keeps the last number of spaces next to
+the text "No sailing listed".
+
 ## A refused access code
 
-When every kind of data read in a round refuses the code (HTTP 401, or the 400 answers WSDOT gives to an unknown
-code), the integration stops reading: no automatic retry. It reads again when you change the code, or when you
+When every kind of data the configuration uses refuses the code (HTTP 401, or the 400 answers WSDOT gives to an
+unknown code), none having accepted it since, the integration stops reading: no automatic retry. It reads again when you change the code, or when you
 press **Show the last read** (one try, 5 minutes at least after the last attempt). A code refused by one service
 while another accepts it is not taken as refused: only that service is paused.
 

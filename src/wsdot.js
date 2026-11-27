@@ -26,6 +26,7 @@ import {
   MAX_ITEMS,
   MAX_MINUTES,
   MAX_SPACES,
+  PRIORITIES,
   REQUEST_TIMEOUT,
   TRAFFIC_BASE,
   USER_AGENT,
@@ -123,7 +124,8 @@ export async function getJson(url, { fetchImpl = fetch, timers = globalThis, sig
     if (text === null) return { ok: false, kind: 'too_big', status, serverDate };
     let json;
     try {
-      json = JSON.parse(text);
+      // A BOM (ASP.NET pages of WSDOT carry one) is not part of the JSON.
+      json = JSON.parse(text.replace(/^\uFEFF/, ''));
     } catch {
       return { ok: false, kind: 'format', status, serverDate };
     }
@@ -264,13 +266,17 @@ export function readAlert(raw) {
   const end = readPoint(raw.EndRoadwayLocation);
   if (!start && !end) return null;
   const road = cleanText(raw.StartRoadwayLocation?.RoadName, SHORT_MAX);
+  const priority = cleanText(raw.Priority, SHORT_MAX);
   return {
     id: raw.AlertID,
     points: [start, end].filter(Boolean),
     road,
     headline: cleanText(raw.HeadlineDescription),
     category: cleanText(raw.EventCategory, SHORT_MAX),
-    priority: cleanText(raw.Priority, SHORT_MAX),
+    // The documentation writes the priorities in lower case, the samples
+    // capitalised: compared without case, published in the manifest's spelling.
+    priority: PRIORITIES.find((p) => p.toLowerCase() === priority?.toLowerCase()) ?? priority,
+    status: cleanText(raw.EventStatus, SHORT_MAX),
     start: readWcfDate(raw.StartTime),
     end: readWcfDate(raw.EndTime),
     updated: readWcfDate(raw.LastUpdatedTime),

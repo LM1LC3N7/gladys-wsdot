@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "type": "device",
-  "name": "WSDOT",
+  "name": "WSDOT (unofficial)",
   "description": {
     "en": "Unofficial. Washington State highway alerts, travel times, passes and ferries.",
     "fr": "Non officiel. Routes de l'État de Washington : alertes, trajets, cols, ferries."

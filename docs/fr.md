@@ -33,18 +33,23 @@ connus après la première lecture : le statut liste ce qui n'a pas été trouv�
 noms. Un identifiant est suivi même avant la première lecture.
 
 Une alerte compte dans une zone quand son point de début ou de fin est dans le cercle et qu'elle est en cours à
-l'heure de la réponse de WSDOT (commencée, pas terminée). « Priorité haute » veut dire une priorité WSDOT Highest
-ou High.
+l'heure de la réponse de WSDOT : listée par WSDOT (le service n'envoie que les alertes en cours), pas marquée
+fermée, et commencée. L'heure de fin donnée par WSDOT est une estimation : une alerte encore listée après elle
+compte encore. « Priorité haute » veut dire une priorité WSDOT Highest ou High (sans tenir compte de la casse).
 
 ## Rythme de lecture
 
 - Une requête par type de données pour **tout l'État** (lectures groupées) : ajouter une zone, un trajet ou un
   terminal n'ajoute aucune requête. Seuls les types utilisés par la configuration sont lus.
-- Alertes, temps de parcours et ferries à l'intervalle (5 à 60 minutes, 10 par défaut) ; cols toutes les 30
-  minutes au plus souvent (leurs bulletins changent quelques fois par jour).
+- Alertes et temps de parcours à l'intervalle (5 à 60 minutes, 10 par défaut) ; ferries à l'intervalle mais au
+  moins toutes les 15 minutes (leurs places changent toutes les quelques secondes) ; cols toutes les 30 minutes au
+  plus souvent (leurs bulletins changent quelques fois par jour). L'intervalle court du début d'un tour de
+  lectures au début du suivant.
 - Une requête à la fois, à 2 secondes d'écart. Un redémarrage, une reconnexion, une configuration enregistrée, la
-  Découverte et le bouton de test ne lisent pas plus tôt que l'intervalle (l'heure de la dernière tentative est
-  gardée dans `/data`) ; une zone ajoutée ou déplacée est évaluée sur les alertes déjà lues.
+  Découverte et le bouton de test ne lisent pas un type de données plus tôt que son intervalle (l'heure de la
+  dernière tentative est gardée dans `/data`) ; une zone ajoutée ou déplacée est évaluée sur les alertes déjà lues.
+  Un type de données que la configuration n'utilisait pas encore est lu tout de suite. Une configuration
+  enregistrée pendant une requête garde sa réponse, et les types pas encore lus dans ce tour sont lus aussitôt.
 - Un 429 (trop de requêtes), une erreur du serveur ou une autre réponse inattendue met ce type de données seul en
   pause, 2 minutes d'abord (10 pour un 429), doublées jusqu'à 6 heures, ou plus quand WSDOT le demande
   (`Retry-After`, jusqu'à 6 heures) ; la pause tient après un redémarrage. Les autres types continuent.
@@ -63,9 +68,13 @@ de plus de 24 heures (heures de WSDOT, jugées par rapport à l'heure de sa rép
 de parcours ou un bulletin de col est envoyé une fois par mise à jour de WSDOT. Une lecture en échec ne publie
 rien : Gladys garde les dernières valeurs et le statut dit depuis quand.
 
+Les valeurs des ferries sont celles de l'heure de la dernière lecture (15 minutes au plus) : elles ne sont pas
+renvoyées à une reconnexion ni à la création d'un appareil, et quand aucune traversée n'est annoncée Gladys garde
+le dernier nombre de places à côté du texte « Aucune traversée annoncée ».
+
 ## Code d'accès refusé
 
-Quand tous les types de données lus dans un tour refusent le code (HTTP 401, ou les réponses 400 que WSDOT donne à
+Quand tous les types de données utilisés par la configuration refusent le code, aucun ne l'ayant accepté depuis (HTTP 401, ou les réponses 400 que WSDOT donne à
 un code inconnu), l'intégration arrête de lire : pas de nouvel essai automatique. Elle relit quand vous changez le
 code, ou quand vous pressez **Voir la dernière lecture** (un essai, 5 minutes au moins après la dernière
 tentative). Un code refusé par un service alors qu'un autre l'accepte n'est pas pris pour un refus : seul ce

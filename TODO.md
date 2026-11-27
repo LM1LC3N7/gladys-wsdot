@@ -19,6 +19,7 @@
 - [ ] Whether `CurrentTime` 0 is the only "no data" value of a travel time (read as unknown).
 - [ ] How old a pass report can be in summer: older than 24 h it is not published.
 - [ ] Whether `terminalsailingspace` lists past departures (only those from the time of the answer are used).
+- [ ] The values of `EventStatus` (closed values assumed: closed, cleared, inactive, ended).
 - [ ] Whether a `Retry-After` comes with a 429 (honoured when present, 10 min doubled otherwise).
 
 ## Decisions
@@ -33,7 +34,8 @@
   time. A configuration change never reads sooner: zones are evaluated against the alerts already read.
 - **Pauses per kind of data** (an endpoint in trouble never holds the others): 429 10 min, 5xx and other statuses
   2 min, doubled, 1 min-6 h, `Retry-After` honoured, kept in /data.
-- **Refusal**: only when every kind read in a round refuses the code (401, or the 400 bodies seen for an unknown
+- **Refusal** (review r1 B1): only when every kind the configuration needs refuses the code, none having
+  accepted it since (last answer per kind, in memory; reset by a new code or the button) (401, or the 400 bodies seen for an unknown
   code); a single service refusing while another accepts is paused like an error. Kept in /data with 8 bits of a
   salted hash of the code; lifted by another code (a 1/256 collision is lifted by the button) or by the test
   button (one round, 5 min at least after the last attempt). No automatic retry.
@@ -47,6 +49,15 @@
   handlers answer at once (lesson of the waves 1-2 of lot 25).
 - **/data**: unreadable or slower than 2 s: never overwritten, read again every 10 s and merged; until then the
   first read waits 5 min after the start.
+- **Stop** (review r1 B2): a `stopped` flag set by `stop()`, cleared by the next configuration; a /data reload
+  in progress at the stop is dropped (no merge, no timer, no read).
+- **Alerts in effect** (review r1): listed, `EventStatus` not closed (closed/cleared/inactive/ended, case ignored),
+  started; `EndTime` is an estimate and never excludes. `Priority` compared without case.
+- **Ferries** (review r1): read every 15 min at least, never replayed (connection, created device); a BOM before a
+  200 JSON body is removed; scene texts bounded in UTF-16 units.
+- **Configuration saved during a request** (review r1): the answer is kept when the code is the same, and the
+  sources not read in that round are read at once.
+- **Manifest name** "WSDOT (unofficial)" (review r1).
 - **No widget, no scene action** in 0.1.0; no `location: true` (the zones are typed).
 - **Equivalent mutant** (guard kept, no test can kill it): `at !== null` before announcing alerts; without a
   server time no alert time passes the `<= at + 5 min` check either (dates before 2000 are refused).

@@ -8,6 +8,8 @@
 import { HIGH_PRIORITIES, SUMMARY_MAX } from './constants.js';
 import { formatClock, t } from './i18n.js';
 
+/** EventStatus values of an alert that is over. */
+const CLOSED = /^(closed|cleared|inactive|ended)$/i;
 const EARTH_KM = 6371.0088;
 const rad = (deg) => (deg * Math.PI) / 180;
 
@@ -22,14 +24,16 @@ export function distanceKm(a, b) {
 }
 
 /**
- * Whether an alert is in effect at `at` (the server time): started (or no
- * start), not ended. Without a server time every alert sent counts (the
- * service only sends current alerts).
+ * Whether an alert is in effect at `at` (the server time): listed by WSDOT
+ * (the service sends the current alerts), not marked closed, and started (or
+ * no start). `EndTime` is only an estimate ("Estimated end time"): an alert
+ * still listed past it still counts. Without a server time, the start is not
+ * judged.
  */
 export function inEffect(alert, at) {
+  if (alert.status && CLOSED.test(alert.status)) return false;
   if (at === null) return true;
   if (alert.start !== null && alert.start > at) return false;
-  if (alert.end !== null && alert.end <= at) return false;
   return true;
 }
 

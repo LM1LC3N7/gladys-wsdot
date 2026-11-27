@@ -36,6 +36,7 @@ import {
   CONFIG_RETRY_MAX,
   DATE_SANITY,
   FEATURES,
+  FERRIES_MAX_INTERVAL,
   FRESH_ALERT,
   LOAD_BOUND,
   MINUTE,
@@ -143,12 +144,15 @@ export class WsdotApp {
           nextDueMono: null,
           pauseUntilMono: null,
           forceDue: false,
+          auth: null,
           result: null,
           cache: null,
         },
       ]),
     );
     this.okInProcess = false;
+    /** Set by stop(), cleared by the next configuration: nothing runs meanwhile. */
+    this.stopped = false;
 
     this.loaded = false;
     this.storeStatus = 'absent';
@@ -238,6 +242,7 @@ export class WsdotApp {
 
   async stop() {
     this.gen += 1;
+    this.stopped = true;
     this.cancelTimers();
     // A request in flight is cut: nothing goes on after a stop.
     this.requestAbort?.abort();
@@ -279,7 +284,10 @@ export class WsdotApp {
 
   intervalOf(source) {
     const interval = (this.config?.refreshMinutes ?? REFRESH_MIN) * MINUTE;
-    return source === 'passes' ? Math.max(interval, PASSES_MIN_INTERVAL) : interval;
+    if (source === 'passes') return Math.max(interval, PASSES_MIN_INTERVAL);
+    // The sailing space changes every few seconds: never older than 15 min.
+    if (source === 'ferries') return Math.min(interval, FERRIES_MAX_INTERVAL);
+    return interval;
   }
 
   needed() {
@@ -288,6 +296,7 @@ export class WsdotApp {
 
   async applyConfig(raw) {
     this.gen += 1;
+    this.stopped = false;
     const gen = this.gen;
     this.cancelTimers();
     const config = normalizeConfig(raw);
@@ -311,6 +320,7 @@ export class WsdotApp {
     if (refused && refused.fp !== this.codeFingerprint(config.accessCode)) {
       this.logger.info('A new access code: the refusal is lifted');
       this.persisted.refused = null;
+      for (const source of SOURCES) this.src[source].auth = null;
       for (const source of this.needed()) this.src[source].forceDue = true;
       await this.persist();
       if (gen !== this.gen) return;
@@ -455,13 +465,19 @@ export class WsdotApp {
 
   /** /data read again; readable at last: merged with memory, never overwritten blindly. */
   async reload() {
-    if (this.reloading) return;
+    if (this.reloading || this.stopped) return;
+    const gen = this.gen;
     this.reloading = true;
     let result;
     try {
       result = await this.boundedLoad();
     } finally {
       this.reloading = false;
+    }
+    // Stopped or restarted meanwhile: this read is dropped (a start reads again).
+    if (this.stopped || gen !== this.gen) {
+      if (!this.stopped && this.storeStatus === 'unreadable') this.armReload();
+      return;
     }
     if (result.status === 'unreadable') {
       this.armReload();
@@ -474,9 +490,9 @@ export class WsdotApp {
       this.dataTells = await this.persist();
       this.saveFailed = !this.dataTells;
     }
-    if (!this.config) return;
+    if (!this.config || this.stopped || gen !== this.gen) return;
     this.syncFromData();
-    this.scheduleCycle(this.gen);
+    this.scheduleCycle(gen);
     this.updateStatus();
   }
 
@@ -635,6 +651,7 @@ export class WsdotApp {
       if (wait > 0) return M.retryLater({ at: formatTime(wall + wait, 'en') });
       this.logger.info('Test button: the refused access code is tried again');
       this.persisted.refused = null;
+      for (const source of SOURCES) this.src[source].auth = null;
       for (const source of this.needed()) this.src[source].forceDue = true;
       this.syncFromData();
       this.scheduleCycle(this.gen);
@@ -662,8 +679,11 @@ export class WsdotApp {
   async round(gen, due) {
     const mono = this.monotonic();
     const wall = this.now();
+    const code = this.config.accessCode;
+    const before = new Map();
     for (const source of due) {
       const s = this.src[source];
+      before.set(source, { lastAttemptMono: s.lastAttemptMono, nextDueMono: s.nextDueMono });
       s.lastAttemptMono = mono;
       s.nextDueMono = mono + this.intervalOf(source);
       s.forceDue = false;
@@ -672,36 +692,49 @@ export class WsdotApp {
     // The time of the attempt is in /data before the first request.
     const saved = await this.persist();
     this.saveFailed = !saved && this.storeStatus !== 'unreadable';
-    if (gen !== this.gen) return;
-    const answers = [];
+    const left = new Set(due);
     for (const source of due) {
+      if (gen !== this.gen || this.persisted.refused) break;
+      left.delete(source);
       if (this.pausedFor(source) > 0) {
         this.recordFailure(source, { kind: 'paused' });
         continue;
       }
       const answer = await this.request(source, gen);
-      if (answer === null) return;
-      answers.push([source, answer]);
+      if (answer === null) {
+        left.add(source);
+        break;
+      }
       // A refusal of the source pauses it even when the configuration changed
       // or Gladys reconnected while the request was out.
       if (!answer.ok && PAUSING.includes(answer.kind)) this.startPause(source, answer);
-      if (gen !== this.gen) {
-        await this.persist();
-        return;
+      if (this.stopped) return;
+      // An answer to the code still configured is used even when the
+      // configuration was saved meanwhile; to an older code it is dropped and
+      // the source read again at once.
+      if (this.config?.accessCode !== code) {
+        left.add(source);
+        break;
       }
+      this.onAnswer(source, answer);
     }
-    if (answers.length > 0 && answers.every(([, a]) => !a.ok && a.kind === 'denied')) {
-      this.refuse(answers);
-    } else {
-      for (const [source, answer] of answers) {
-        if (answer.ok) this.onRead(source, answer);
-        else {
-          // A code refused by one service while another accepts it is not a
-          // refusal of the code: that service is paused like any other error.
-          if (answer.kind === 'denied') this.startPause(source, { ...answer, kind: 'http' });
-          this.onFailed(source, answer);
-        }
+    if (gen !== this.gen) {
+      // A new configuration took over mid-round: the sources not read are
+      // read again at once by it, never left an interval behind.
+      if (this.stopped) return;
+      for (const source of left) {
+        const s = this.src[source];
+        const was = before.get(source);
+        s.lastAttemptMono = was.lastAttemptMono;
+        s.nextDueMono = was.nextDueMono;
+        s.forceDue = true;
       }
+      if (!this.starting) {
+        this.syncFromData();
+        this.scheduleCycle(this.gen);
+      }
+      await this.persist();
+      return;
     }
     // The next round is armed before /data and the status.
     this.scheduleCycle(gen);
@@ -712,10 +745,41 @@ export class WsdotApp {
     this.updateStatus();
   }
 
-  refuse(answers) {
-    this.logger.warn(`WSDOT refused the access code (${answers.map(([s]) => s).join(', ')})`);
+  /**
+   * One answer. The access code is taken as refused only when EVERY source
+   * the configuration needs refuses it, none having accepted it since: a
+   * service refusing while another accepts it is paused like any error.
+   */
+  onAnswer(source, answer) {
+    const s = this.src[source];
+    if (answer.ok) {
+      s.auth = 'ok';
+      this.onRead(source, answer);
+      return;
+    }
+    if (answer.kind !== 'denied') {
+      this.onFailed(source, answer);
+      return;
+    }
+    s.auth = 'denied';
+    const needed = this.needed();
+    if (needed.length > 0 && needed.every((n) => this.src[n].auth === 'denied')) {
+      this.refuse(needed);
+      return;
+    }
+    this.startPause(source, { ...answer, kind: 'http' });
+    this.onFailed(source, answer);
+  }
+
+  refuse(sources) {
+    this.logger.warn(`WSDOT refused the access code (${sources.join(', ')})`);
     this.persisted.refused = { fp: this.codeFingerprint(this.config.accessCode), at: this.now() };
-    for (const [source, answer] of answers) this.recordFailure(source, answer);
+    for (const source of sources) {
+      this.src[source].auth = null;
+      this.recordFailure(source, { kind: 'denied', status: null });
+    }
+    if (this.cycleTimer) this.timers.clearTimeout(this.cycleTimer);
+    this.cycleTimer = null;
   }
 
   /** A server date more than a day away from the local clock is not believed. */
@@ -854,9 +918,12 @@ export class WsdotApp {
   publishSource(source, { replay, device } = {}) {
     const cache = this.src[source].cache;
     if (!cache || !this.config) return;
+    // The sailing space changes every few seconds: never replayed as new.
+    if (replay && source === 'ferries') return;
     if (replay && this.monotonic() - cache.readMono > this.intervalOf(source)) return;
     const states = [];
-    const ref = cache.at ?? cache.readAt;
+    // Freshness judged at the time of the answer, or now for a replay.
+    const ref = (cache.at ?? cache.readAt) + (replay ? this.monotonic() - cache.readMono : 0);
     const language = this.config.language;
     const keep = (ids) => !device || ids.device === device;
     if (source === 'alerts') {
@@ -1253,7 +1320,15 @@ export function sanitize(data, wall) {
 /** The flat data of the scene trigger (≤ 30 keys, texts bounded). */
 export function sceneData(device, match) {
   const { alert } = match;
-  const text = (value) => [...String(value ?? '')].slice(0, SCENE_TEXT_MAX).join('');
+  // Bounded in UTF-16 units (the SDK counts them), never cutting a character.
+  const text = (value) => {
+    let out = '';
+    for (const char of String(value ?? '')) {
+      if (out.length + char.length > SCENE_TEXT_MAX) break;
+      out += char;
+    }
+    return out;
+  };
   return {
     device,
     alert_id: String(alert.id),

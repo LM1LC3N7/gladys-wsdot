@@ -1,0 +1,676 @@
+// -----------------------------------------------------------------------------
+// The app end to end on the fake Gladys, a scripted WSDOT and a virtual clock:
+// grouped reads, pace, values and their freshness, unknown values, scene
+// trigger, pauses per source, refusal of the access code, /data.
+// -----------------------------------------------------------------------------
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemoryStore } from '../src/store.js';
+import {
+  CODE,
+  CONFIG,
+  F,
+  HOUR,
+  MINUTE,
+  SECOND,
+  alert,
+  createApi,
+  createdDevices,
+  json,
+  pass,
+  published,
+  refusal,
+  sailing,
+  setup,
+  terminal,
+  text,
+  travel,
+  wcf,
+  within,
+} from './helpers/setup.js';
+
+const ZONE = (key) => F('zone', 1, key);
+
+test('first round: one request per source, 2 s apart, values of every device', async () => {
+  const t = await setup();
+  await t.begin();
+  const { api, fake } = t;
+  assert.deepEqual(
+    api.calls.map((c) => c.source),
+    ['alerts', 'travel', 'passes', 'ferries'],
+  );
+  assert.equal(api.peak, 1, 'one request at a time');
+  for (let i = 1; i < api.calls.length; i += 1) {
+    assert.ok(api.calls[i].at - api.calls[i - 1].at >= 2 * SECOND);
+  }
+  const [first] = api.calls;
+  assert.match(first.url, /^https:\/\/wsdot\.wa\.gov\/Traffic\/api\/HighwayAlerts\//);
+  assert.ok(first.url.endsWith(`AccessCode=${CODE}`));
+  assert.match(api.calls[3].url, /^https:\/\/www\.wsdot\.wa\.gov\/ferries\/api\/terminals\/rest\//);
+  assert.equal(first.init.headers.Accept, 'application/json');
+  assert.match(first.init.headers['User-Agent'], /^gladys-wsdot\/0\.1\.0 \(\+https:\/\/github/);
+  assert.equal(first.init.redirect, 'manual');
+
+  assert.deepEqual(published(fake, ZONE('alerts')), [2]);
+  assert.deepEqual(published(fake, ZONE('high_priority')), [1]);
+  assert.match(fake.lastState(ZONE('summary')), /^2 alerts: 005 Collision 1/);
+  assert.deepEqual(published(fake, F('route', 2, 'current_minutes')), [35]);
+  assert.deepEqual(published(fake, F('route', 2, 'average_minutes')), [28]);
+  assert.deepEqual(published(fake, F('pass', 11, 'temperature')), [28]);
+  assert.match(fake.lastState(F('pass', 11, 'conditions')), /Compact snow.*Eastbound: Traction/);
+  assert.deepEqual(published(fake, F('terminal', 7, 'drive_up_spaces')), [45]);
+  assert.match(fake.lastState(F('terminal', 7, 'next_sailing')), /^12:25 \(Wenatchee\), to Bain/);
+  assert.equal(fake.connectionStatus.connected, true);
+  assert.match(fake.connectionStatus.message.en, /Home: 2 alert\(s\), 1 high priority/);
+
+  // The access code: never in a log, a status, a state or /data.
+  const everything = JSON.stringify([t.lines, fake.connectionStatuses, fake.states, t.store.data]);
+  assert.ok(!everything.includes(CODE));
+  assert.ok(!everything.includes('a1b2c3d4'));
+  await t.app.stop();
+});
+
+test('pace: each source at its interval, passes every 30 min, never sooner', async () => {
+  const t = await setup({ config: { ...CONFIG, refresh_minutes: 10 } });
+  await t.begin();
+  await t.wait(10 * MINUTE - 20 * SECOND);
+  assert.equal(t.api.calls.length, 4, 'nothing before the interval');
+  await t.wait(30 * SECOND);
+  assert.equal(t.api.count('alerts'), 2);
+  assert.equal(t.api.count('travel'), 2);
+  assert.equal(t.api.count('ferries'), 2);
+  assert.equal(t.api.count('passes'), 1, 'passes: 30 min');
+  await t.wait(20 * MINUTE);
+  assert.equal(t.api.count('alerts'), 4);
+  assert.equal(t.api.count('passes'), 2);
+  // Discovery, the test button, an unchanged configuration: no read.
+  await t.fake.scanRequest();
+  await t.fake.action('test');
+  await t.fake.configUpdated(CONFIG);
+  await t.app.idle();
+  await t.wait(SECOND);
+  assert.equal(t.api.calls.length, 4 + 3 + 3 + 4);
+  await t.app.stop();
+  assert.equal(t.clock.pending, 0, 'no timer left after stop');
+});
+
+test('a zone added is evaluated against the alerts already read: no request', async () => {
+  const t = await setup();
+  await t.begin();
+  const calls = t.api.calls.length;
+  await t.fake.configUpdated({
+    ...CONFIG,
+    zone2_name: 'Spokane',
+    zone2_latitude: 47.66,
+    zone2_longitude: -117.42,
+  });
+  await t.app.idle();
+  await t.wait(SECOND);
+  await t.app.drained();
+  assert.equal(t.api.calls.length, calls);
+  assert.match(t.fake.connectionStatus.message.en, /Spokane: 1 alert\(s\)/);
+  await t.app.stop();
+});
+
+test('restart: /data tells the last attempt; unreadable /data waits 5 min and is never written', async () => {
+  const store = createMemoryStore();
+  const t = await setup({ store });
+  await t.begin();
+  await t.app.stop();
+  assert.ok(store.data.sources.alerts.lastAttemptAt > 0);
+
+  const t2 = await setup({ store, start: t.clock.wall() + 3 * MINUTE });
+  await t2.app.start(CONFIG);
+  await t2.wait(7 * MINUTE - 10 * SECOND);
+  assert.equal(t2.api.calls.length, 0, 'not before the interval');
+  await t2.wait(20 * SECOND);
+  assert.ok(t2.api.count('alerts') >= 1);
+  assert.equal(t2.api.count('passes'), 0, 'passes: 30 min after the last attempt');
+  await t2.app.stop();
+
+  const bad = createMemoryStore({ untouched: true }, { status: 'unreadable' });
+  const t3 = await setup({ store: bad });
+  await t3.app.start(CONFIG);
+  await t3.wait(5 * MINUTE - 10 * SECOND);
+  assert.equal(t3.api.calls.length, 0, 'unreadable /data: 5 min first');
+  await t3.wait(20 * SECOND);
+  assert.equal(t3.api.count('alerts'), 1);
+  assert.equal(bad.saves, 0, 'never overwritten');
+  assert.ok(bad.loads >= 2, 'read again on its own timer');
+  assert.match(t3.fake.connectionStatus.message.en, /unreadable: left untouched/);
+  // Readable again: merged, then written.
+  bad.status = undefined;
+  await t3.wait(11 * SECOND);
+  assert.ok(bad.saves >= 1);
+  assert.ok(bad.data.sources.alerts.lastAttemptAt > 0);
+  await t3.app.stop();
+});
+
+test('a /data date in the future is not believed', async () => {
+  const store = createMemoryStore({ sources: { alerts: { lastAttemptAt: Date.UTC(2030, 0, 1) } } });
+  const t = await setup({ store });
+  await t.app.start(CONFIG);
+  await t.wait(4 * MINUTE);
+  assert.equal(t.api.calls.length, 0);
+  await t.wait(2 * MINUTE);
+  assert.ok(t.api.calls.length >= 1);
+  await t.app.stop();
+});
+
+test('a 5xx pauses its source only; the others keep their interval', async () => {
+  let fail = true;
+  const api = createApi({
+    travel: (a) => (fail ? text(503, 'busy', a.clock.wall()) : [travel(2, 'Everett-Seattle')]),
+  });
+  const store = createMemoryStore();
+  const t = await setup({ api, store, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  assert.equal(api.count('travel'), 1);
+  const pause = store.data.sources.travel.pause;
+  assert.equal(pause.kind, 'server');
+  assert.equal(pause.status, 503);
+  assert.match(
+    t.fake.connectionStatus.message.en,
+    /Travel times: WSDOT server error \(HTTP 503\), paused/,
+  );
+  assert.equal(published(t.fake, F('route', 2, 'current_minutes')).length, 0);
+  // 2 min pause < 5 min interval: read again at the interval.
+  await t.wait(5 * MINUTE);
+  assert.equal(api.count('alerts'), 2);
+  assert.equal(api.count('travel'), 2);
+  // Doubled: 4 min, then 8 min (beyond the interval).
+  await t.wait(5 * MINUTE);
+  assert.equal(api.count('travel'), 3);
+  await t.wait(5 * MINUTE);
+  assert.equal(api.count('alerts'), 4);
+  assert.equal(api.count('travel'), 3, 'third pause: 8 min > interval');
+  fail = false;
+  // Read at the end of the pause (18 min), not at the next interval (20 min).
+  await t.wait(3 * MINUTE + 30 * SECOND);
+  assert.equal(api.count('alerts'), 4);
+  assert.equal(api.count('travel'), 4, 'read when the pause ends');
+  assert.equal(store.data.sources.travel.pause, undefined, 'a success ends the pause');
+  await t.app.stop();
+});
+
+test('429 with Retry-After: the pause follows it, kept in /data across a restart', async () => {
+  const api = createApi({
+    alerts: (a) =>
+      json({}, { status: 429, date: a.clock.wall(), headers: { 'retry-after': '3600' } }),
+  });
+  const store = createMemoryStore();
+  const t = await setup({ api, store });
+  await t.begin();
+  const until = store.data.sources.alerts.pause.until;
+  assert.ok(Math.abs(until - (api.calls[0].wall + HOUR)) < 5 * SECOND);
+  await t.app.stop();
+  const api2 = createApi();
+  const t2 = await setup({ api: api2, store, start: t.clock.wall() + 20 * MINUTE });
+  await t2.app.start(CONFIG);
+  await t2.wait(30 * MINUTE);
+  assert.equal(api2.count('alerts'), 0, 'still paused');
+  assert.ok(api2.count('travel') >= 1, 'the others read');
+  await t2.wait(15 * MINUTE);
+  assert.equal(api2.count('alerts'), 1);
+  await t2.app.stop();
+});
+
+test('a redirect is never followed: the code stays at WSDOT', async () => {
+  const api = createApi({
+    alerts: (a) =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://elsewhere.example/',
+          date: new Date(a.clock.wall()).toUTCString(),
+        },
+      }),
+  });
+  const t = await setup({ api });
+  await t.begin();
+  assert.equal(api.calls.length, 4);
+  assert.match(t.fake.connectionStatus.message.en, /unexpected answer from WSDOT \(HTTP 302\)/i);
+  await t.app.stop();
+});
+
+test('refusal: every source refuses the code; nothing more until a new code', async () => {
+  const api = createApi({
+    alerts: refusal.missing,
+    travel: refusal.traffic,
+    passes: refusal.traffic,
+    ferries: refusal.ferries,
+  });
+  const store = createMemoryStore();
+  const t = await setup({ api, store });
+  await t.begin();
+  assert.equal(api.calls.length, 4);
+  assert.match(store.data.refused.fp, /^[0-9a-f]{2}$/);
+  assert.equal(t.fake.connectionStatus.connected, false);
+  assert.match(t.fake.connectionStatus.message.en, /WSDOT refused the access code/);
+  await t.wait(3 * HOUR);
+  assert.equal(api.calls.length, 4, 'no automatic try');
+  await t.app.stop();
+
+  // Restart with the same code: still refused, nothing sent.
+  const t2 = await setup({ api, store, start: t.clock.wall() + HOUR });
+  await t2.app.start(CONFIG);
+  await t2.wait(HOUR);
+  assert.equal(api.calls.length, 4);
+  // A new code: tried at once.
+  api.world = createApi().world;
+  await t2.fake.configUpdated({ ...CONFIG, access_code: 'ffffffff-1111-4111-8111-000000000000' });
+  await t2.app.idle();
+  await t2.wait(10 * SECOND);
+  assert.equal(api.calls.length, 8);
+  assert.equal(store.data.refused, null);
+  assert.equal(t2.fake.connectionStatus.connected, true);
+  const all = JSON.stringify([t.lines, t2.lines, store.data, t2.fake.connectionStatuses]);
+  assert.ok(!all.includes(CODE) && !all.includes('ffffffff-1111'));
+  await t2.app.stop();
+});
+
+test('refusal: the button tries once, then not before 5 minutes', async () => {
+  const api = createApi({
+    alerts: refusal.missing,
+    travel: refusal.traffic,
+    passes: refusal.traffic,
+    ferries: refusal.ferries,
+  });
+  const t = await setup({ api });
+  await t.begin();
+  assert.equal(api.calls.length, 4);
+  let ack = await within(t.fake.action('test'));
+  assert.match(JSON.stringify(ack), /retryLater|less than 5 minutes/);
+  await t.wait(5 * MINUTE);
+  ack = await within(t.fake.action('test'));
+  assert.match(JSON.stringify(ack), /tried again now/);
+  await t.wait(10 * SECOND);
+  assert.equal(api.calls.length, 8, 'one try: one round');
+  await t.wait(HOUR);
+  assert.equal(api.calls.length, 8, 'refused again: no more');
+  await t.app.stop();
+});
+
+test('a code refused by one service while another accepts it is not a refusal', async () => {
+  const api = createApi({ ferries: refusal.ferries });
+  const store = createMemoryStore();
+  const t = await setup({ api, store });
+  await t.begin();
+  assert.equal(store.data.refused, null);
+  assert.equal(store.data.sources.ferries.pause.kind, 'http');
+  assert.equal(t.fake.connectionStatus.connected, true);
+  assert.match(
+    t.fake.connectionStatus.message.en,
+    /Ferries: unexpected answer from WSDOT \(HTTP 400\), paused/i,
+  );
+  await t.app.stop();
+});
+
+test('unknown values are never published as 0', async () => {
+  const api = createApi({
+    travel: () => [travel(2, 'Everett-Seattle', { CurrentTime: 0, AverageTime: 0 })],
+    passes: () => [pass(11, 'Snoqualmie Pass I-90', { TemperatureInFahrenheit: null })],
+    ferries: (a) => {
+      const at = a.clock.wall();
+      const hidden = sailing(at + 20 * MINUTE);
+      hidden.SpaceForArrivalTerminals[0].DisplayDriveUpSpace = false;
+      return [terminal(7, 'Seattle', [hidden], at)];
+    },
+  });
+  const t = await setup({ api });
+  await t.begin();
+  assert.deepEqual(published(t.fake, F('route', 2, 'current_minutes')), []);
+  assert.deepEqual(published(t.fake, F('route', 2, 'average_minutes')), []);
+  assert.deepEqual(published(t.fake, F('pass', 11, 'temperature')), []);
+  assert.equal(published(t.fake, F('pass', 11, 'conditions')).length, 1);
+  assert.deepEqual(published(t.fake, F('terminal', 7, 'drive_up_spaces')), []);
+  assert.match(t.fake.lastState(F('terminal', 7, 'next_sailing')), /drive-up space not shown/);
+  await t.app.stop();
+});
+
+test('ferries: several destinations or a cancelled sailing: the right count or none', async () => {
+  const api = createApi({
+    ferries: (a) => {
+      const at = a.clock.wall();
+      const two = sailing(at + 30 * MINUTE, {}, [
+        {
+          TerminalID: 15,
+          TerminalName: 'Orcas Island',
+          DisplayDriveUpSpace: true,
+          DriveUpSpaceCount: 10,
+          MaxSpaceCount: 144,
+        },
+        {
+          TerminalID: 10,
+          TerminalName: 'Friday Harbor',
+          DisplayDriveUpSpace: true,
+          DriveUpSpaceCount: 0,
+          MaxSpaceCount: 144,
+        },
+      ]);
+      return [
+        terminal(
+          7,
+          'Seattle',
+          [sailing(at + 10 * MINUTE, { IsCancelled: true }), sailing(at + 40 * MINUTE)],
+          at,
+        ),
+        terminal(1, 'Anacortes', [two], at),
+      ];
+    },
+  });
+  const config = { ...CONFIG, ferry_terminals: '7, 1' };
+  const t = await setup({
+    api,
+    config,
+    devices: createdDevices(config, { ferries: { 7: 'Seattle', 1: 'Anacortes' } }),
+  });
+  await t.begin();
+  assert.deepEqual(published(t.fake, F('terminal', 7, 'drive_up_spaces')), [45]);
+  assert.match(
+    t.fake.lastState(F('terminal', 7, 'next_sailing')),
+    /^12:10 \(Wenatchee\) cancelled; 12:40/,
+  );
+  assert.deepEqual(published(t.fake, F('terminal', 1, 'drive_up_spaces')), []);
+  assert.match(
+    t.fake.lastState(F('terminal', 1, 'next_sailing')),
+    /Friday Harbor: 0 drive-up spaces of 144/,
+  );
+  await t.app.stop();
+});
+
+test('freshness: stale travel times and pass reports are not published; one source time once', async () => {
+  let updated = null;
+  const api = createApi({
+    travel: (a) => [
+      travel(2, 'Everett-Seattle', { TimeUpdated: wcf(updated ?? a.clock.wall() - 3 * HOUR) }),
+    ],
+    passes: (a) => [
+      pass(11, 'Snoqualmie Pass I-90', { DateUpdated: wcf(a.clock.wall() - 30 * HOUR) }),
+    ],
+  });
+  const t = await setup({ api, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  assert.deepEqual(published(t.fake, F('route', 2, 'current_minutes')), []);
+  assert.deepEqual(published(t.fake, F('pass', 11, 'temperature')), []);
+  assert.deepEqual(published(t.fake, F('pass', 11, 'conditions')), []);
+  updated = t.clock.wall() - MINUTE;
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, F('route', 2, 'current_minutes')), [35]);
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.deepEqual(
+    published(t.fake, F('route', 2, 'current_minutes')),
+    [35],
+    'same source time: once',
+  );
+  updated = t.clock.wall();
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, F('route', 2, 'current_minutes')), [35, 35]);
+  await t.app.stop();
+});
+
+test('alerts not in effect are not counted', async () => {
+  const api = createApi({
+    alerts: (a) => {
+      const at = a.clock.wall();
+      return [
+        alert(1, { StartTime: wcf(at + 2 * HOUR) }, at),
+        alert(2, { EndTime: wcf(at - MINUTE) }, at),
+        alert(3, {}, at),
+      ];
+    },
+  });
+  const t = await setup({ api });
+  await t.begin();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [1]);
+  await t.app.stop();
+});
+
+test('scene trigger: the first read learns, a new fresh alert fires once, an old one never', async () => {
+  let extra = [];
+  const api = createApi({
+    alerts: (a) => [alert(1, {}, a.clock.wall()), ...extra],
+  });
+  const t = await setup({ api, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  assert.equal(t.fake.sceneEvents.length, 0, 'baseline');
+  const now = t.clock.wall();
+  extra = [
+    alert(7, { Priority: 'High', latitude: 47.62 }, now),
+    alert(8, { LastUpdatedTime: wcf(now - 5 * HOUR), StartTime: wcf(now - 6 * HOUR) }, now),
+  ];
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.equal(t.fake.sceneEvents.length, 1);
+  const { key, data } = t.fake.sceneEvents[0];
+  assert.equal(key, 'new_alert');
+  assert.equal(data.device, 'ext:wsdot:zone:1');
+  assert.equal(data.alert_id, '7');
+  assert.equal(data.priority, 'High');
+  assert.equal(data.high_priority, true);
+  assert.ok(data.distance_km >= 0 && data.distance_km < 3);
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.equal(t.fake.sceneEvents.length, 1, 'once');
+  await t.app.stop();
+});
+
+test('without a believable server Date no scene fires', async () => {
+  let extra = [];
+  const api = createApi({
+    alerts: (a) => json([alert(1, {}, a.clock.wall()), ...extra], { date: null }),
+  });
+  const t = await setup({ api, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  extra = [alert(9, {}, t.clock.wall())];
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.equal(t.fake.sceneEvents.length, 0);
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [1, 2]);
+  await t.app.stop();
+});
+
+test('unreadable answers: nothing published, no pause, read again at the interval', async () => {
+  const api = createApi({
+    alerts: () => ({ not: 'a list' }),
+    travel: () => [{ TravelTimeID: 'x' }, { nothing: true }, travel(2, 'Everett-Seattle')],
+  });
+  const t = await setup({ api, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), []);
+  assert.deepEqual(published(t.fake, F('route', 2, 'current_minutes')), []);
+  assert.match(t.fake.connectionStatus.message.en, /Highway alerts: WSDOT answer not readable/);
+  await t.wait(5 * MINUTE);
+  assert.equal(api.count('alerts'), 2);
+  await t.app.stop();
+});
+
+test('a slow or absent Gladys never holds a handler nor the rounds', async (tt) => {
+  const t = await setup({ config: { ...CONFIG, refresh_minutes: 5 } });
+  const never = new Promise(() => {});
+  tt.mock.method(t.gladys, 'publishStates', () => never);
+  tt.mock.method(t.gladys, 'setConnectionStatus', () => never);
+  tt.mock.method(t.gladys, 'publishDiscoveredDevices', () => never);
+  tt.mock.method(t.gladys, 'publishSceneEvent', () => never);
+  await within(t.fake.configUpdated({ ...CONFIG, refresh_minutes: 5 }), 2000);
+  await t.app.idle();
+  await t.wait(0);
+  await t.wait(10 * SECOND);
+  await within(t.fake.action('test'), 2000);
+  await within(t.fake.scanRequest(), 2000);
+  assert.equal(t.api.calls.length, 4, t.lines.join('\n'));
+  await t.wait(5 * MINUTE);
+  assert.equal(t.api.count('alerts'), 2, 'the rounds go on');
+  await t.app.stop();
+});
+
+test('getConfig failing at a connection: retried, said, then the reads start', async (tt) => {
+  const t = await setup();
+  const real = t.gladys.getConfig.bind(t.gladys);
+  let fails = 1;
+  tt.mock.method(t.gladys, 'getConfig', async () => {
+    if (fails > 0) {
+      fails -= 1;
+      throw new Error('Gladys starting');
+    }
+    return real();
+  });
+  const done = t.app.connected();
+  await t.wait(0);
+  await t.app.drained();
+  assert.match(
+    t.fake.connectionStatus.message.en,
+    /could not be read from Gladys; next try in 5 s/,
+  );
+  await t.wait(6 * SECOND);
+  await within(done);
+  await t.wait(10 * SECOND);
+  assert.equal(t.api.calls.length, 4);
+  await t.app.stop();
+});
+
+test('names resolved after the first read: Discovery gains the devices; ambiguous and missing said', async () => {
+  const config = {
+    ...CONFIG,
+    travel_times: 'seattle, Everett-Seattle, Nowhere',
+    passes: 'pass',
+    ferry_terminals: '',
+  };
+  const t = await setup({ config, created: false });
+  await t.app.start(config);
+  await t.wait(0);
+  await t.app.drained();
+  assert.deepEqual(
+    t.fake.discoveredDevices.map((d) => d.external_id),
+    ['ext:wsdot:zone:1'],
+  );
+  await t.wait(10 * SECOND);
+  await t.app.drained();
+  assert.deepEqual(
+    t.fake.discoveredDevices.map((d) => d.external_id),
+    ['ext:wsdot:zone:1', 'ext:wsdot:route:2'],
+  );
+  assert.equal(t.fake.discoveredDevices[1].name, 'Everett-Seattle');
+  const status = t.fake.connectionStatus.message.en;
+  assert.match(status, /Several WSDOT names match "seattle"/);
+  assert.match(status, /Several WSDOT names match "pass"/);
+  assert.match(status, /Not found in the WSDOT list: "Nowhere"/);
+  await t.app.stop();
+});
+
+test('a device created later gets the fresh values at once, without a read', async () => {
+  const t = await setup({ created: false });
+  await t.begin();
+  assert.equal(t.fake.states.length, 0, 'no device yet');
+  const [zone] = createdDevices(CONFIG);
+  await t.fake.deviceCreated(zone);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [2]);
+  assert.equal(t.api.calls.length, 4);
+  await t.app.stop();
+});
+
+test('a device created after failed reads gets nothing older than the interval', async () => {
+  let fail = false;
+  const api = createApi({
+    alerts: (a) => (fail ? text(503, 'busy', a.clock.wall()) : [alert(1, {}, a.clock.wall())]),
+  });
+  const t = await setup({ api, created: false });
+  await t.begin();
+  fail = true;
+  await t.wait(10 * MINUTE + 5 * SECOND);
+  assert.equal(api.count('alerts'), 2);
+  const [zone] = createdDevices(CONFIG);
+  await t.fake.deviceCreated(zone);
+  await t.app.drained();
+  assert.deepEqual(published(t.fake, ZONE('alerts')), [], 'the last good read is too old');
+  await t.app.stop();
+});
+
+test('no access code or nothing to follow: no timer, the status says why', async () => {
+  const t = await setup({ config: { zone1_latitude: 47.6, zone1_longitude: -122.3 } });
+  await t.app.start({ zone1_latitude: 47.6, zone1_longitude: -122.3 });
+  await t.wait(0);
+  await t.app.drained();
+  assert.equal(t.clock.pending, 0);
+  assert.match(t.fake.connectionStatus.message.en, /No valid access code/);
+  await t.app.start({ access_code: CODE });
+  await t.wait(0);
+  await t.app.drained();
+  assert.equal(t.clock.pending, 0);
+  assert.match(t.fake.connectionStatus.message.en, /Nothing to follow/);
+  await t.wait(2 * HOUR);
+  assert.equal(t.api.calls.length, 0);
+  await t.app.stop();
+});
+
+test('a hung request is cut at 30 s and the others go on', async () => {
+  const api = createApi({ alerts: () => 'timeout' });
+  const t = await setup({ api });
+  await t.app.start(CONFIG);
+  await t.wait(0);
+  await t.wait(40 * SECOND);
+  await t.app.drained();
+  assert.equal(api.calls.length, 4);
+  assert.match(t.fake.connectionStatus.message.en, /Highway alerts: WSDOT did not answer in time/);
+  assert.equal(t.fake.connectionStatus.connected, true);
+  await t.app.stop();
+});
+
+test('a Retry-After beyond 6 hours is capped at 6 hours', async () => {
+  const api = createApi({
+    alerts: (a) =>
+      json({}, { status: 429, date: a.clock.wall(), headers: { 'retry-after': '999999' } }),
+  });
+  const store = createMemoryStore();
+  const t = await setup({ api, store });
+  await t.begin();
+  const until = store.data.sources.alerts.pause.until;
+  assert.ok(Math.abs(until - (api.calls[0].wall + 6 * HOUR)) < 5 * SECOND);
+  await t.app.stop();
+});
+
+test('a moved zone starts a new baseline: no scene for the alerts already there', async () => {
+  const api = createApi({
+    alerts: (a) => [
+      alert(1, {}, a.clock.wall()),
+      alert(2, { latitude: 47.25, longitude: -122.44 }, a.clock.wall()),
+    ],
+  });
+  const t = await setup({ api, config: { ...CONFIG, refresh_minutes: 5 } });
+  await t.begin();
+  const moved = { ...CONFIG, refresh_minutes: 5, zone1_latitude: 47.25, zone1_longitude: -122.44 };
+  await t.fake.configUpdated(moved);
+  await t.app.idle();
+  await t.wait(5 * MINUTE);
+  await t.app.drained();
+  assert.equal(api.count('alerts'), 2);
+  assert.equal(t.fake.sceneEvents.length, 0);
+  await t.app.stop();
+});
+
+test('a stop cuts the request in flight and arms nothing', async () => {
+  let signal;
+  const api = createApi({
+    alerts: (a, call) => {
+      signal = call.init.signal;
+      return 'timeout';
+    },
+  });
+  const t = await setup({ api });
+  await t.app.start(CONFIG);
+  await t.wait(0);
+  await t.wait(10);
+  assert.equal(api.calls.length, 1);
+  assert.equal(signal.aborted, false);
+  await t.app.stop();
+  await t.wait(0);
+  assert.equal(signal.aborted, true);
+  assert.equal(t.clock.pending, 0);
+  await t.wait(HOUR);
+  assert.equal(api.calls.length, 1);
+});

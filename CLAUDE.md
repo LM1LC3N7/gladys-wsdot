@@ -15,70 +15,44 @@ its only runtime dependency. It started from the official JavaScript template.
 
 ```bash
 npm install
-npm test                                  # node --test, the built-in runner
-node --test test/devices.test.js          # one file
-node --test --test-name-pattern "plug"    # tests whose name matches
+npm test                                  # node --test --test-timeout=60000
+node --test test/app.test.js              # one file
+node --test --test-name-pattern "429"     # tests whose name matches
 npm run lint                              # ESLint
 npm run format:check                      # Prettier, as the CI runs it
 npm run format                            # Prettier, fix in place
+node scripts/mutants.mjs                  # mutation check of the guards (scripts/mutants.json)
 npx github:GladysAssistant/integration-store .   # store admission checks
 ```
-
-The CI (`.github/workflows/ci.yml`) runs `format:check`, `lint` and `test` on
-Node 22 and 24, and builds the Docker image: run the three commands before
-pushing.
 
 ## Architecture
 
 ```
-index.js                          SDK wiring only: handlers registered before connect()
-src/devices/index.js              registry of the device blueprints + dispatch helpers
-src/devices/<type>.js             one device type per file (buildDevice, onPoll, onSetValue...)
-src/scenes.js                     scene action handlers (manifest `scene_actions`)
-src/widgets.js                    dashboard widget handlers (manifest `widgets`)
-src/config.js                     DEFAULT_CONFIG (mirrors the manifest defaults) + normalization
-src/weather.js                    example driver (Open-Meteo)
-gladys-assistant-integration.json manifest: name, config_schema, actions, image...
-docs/en.md, docs/fr.md            user documentation, re-hosted by Gladys (mandatory)
-test/                             node --test, against the SDK's fake Gladys (integration-sdk/testing)
-.github/scripts/release.mjs       release helpers (manifest bump, changelog), tested in test/
+index.js                          SDK wiring only
+src/handlers.js                   the SDK handlers (shared with the tests); none waits for Gladys
+src/app.js                        WsdotApp: rounds, pace (2 s gap, pauses per source), refusal, queues, status
+src/wsdot.js                      one bounded GET per source, refusals, strict reading of each source
+src/model.js                      zones (circle, in effect), name resolution, pass and ferry texts
+src/config.js                     strict reading of the configuration (manifest `config_schema`)
+src/devices.js                    the read-only devices (zone slot, WSDOT ids)
+src/i18n.js                       every text, English and French
+src/store.js                      /data, never overwritten when unreadable
+test/                             node --test, fake Gladys of the SDK, virtual clock (test/kit), fake WSDOT
+scripts/cover.mjs                 generates cover.png (800x534), plain Node
+scripts/mutants.mjs               mutation check (copies, node_modules copied, process group killed)
 ```
 
 ## Rules
 
-- **External ids are forever.** Build them with
-  `gladys.externalIds(type, platformId)`, `platformId` being the unique id the
-  platform gives the device (serial, cloud id, MAC), never a label. Gladys keys
-  devices, their history, scenes and dashboards on them: changing one creates a
-  new device and orphans the old one. The same goes for every key users store:
-  manifest `config_schema`, `actions`, widget and scene keys, feature keys.
-- **Every feature carries `name`, `min`, `max`, `read_only` and
-  `has_feedback`**, even where they mean nothing: Gladys stores them NOT NULL.
-  `min`/`max` are `0`/`1` for a binary feature, the real range for a numeric
-  one, `0`/`0` for a feature without a range (text, image...). A missing one
-  can pass the publication on a core that does not check it, then fail when
-  the user clicks "Add" (HTTP 422 `t_device_feature.min cannot be null`). The
-  SDK's fake Gladys refuses it on publication, and `test/devices.test.js`
-  checks them.
-- **The container rootfs is read-only.** Write only under `/data`, the one
-  writable volume. Never log tokens, passwords or API keys.
-- **Versions belong to the Release workflow** (Actions → Release). Never edit
-  `version` in `package.json` or in the manifest, nor the `docker_image` tag,
-  by hand — except on the README's hand-pushed tag path, which bumps all three
-  together before tagging. `test/manifest.test.js` checks they agree.
-- **Changelog.** Every user-visible change adds a line under `## [Unreleased]`
-  in `CHANGELOG.md` (`### Added`, `Changed`, `Fixed`, `Removed`, `Security`).
-  Never write a version heading: the Release workflow moves the section, and it
-  becomes the notes of the GitHub Release.
-- **Manifest.** Texts are multi-language objects `{ "en": ..., "fr": ... }`:
-  `label`, `description` and `placeholder` alike, never a plain string. The
-  catalog `description` holds 10 to 100 characters per language. A field the
-  older cores do not know needs a higher `gladys_version` minimum
-  (`categories`: 4.86.0; `widgets`, `scene_triggers`, `scene_actions`,
-  `type: "provider"`: 5.1.0). `test/manifest.test.js` ties the manifest to the
-  code (defaults, action, scene and widget handlers): change both sides
-  together.
-- **User-facing text** is bilingual (English and French): action messages,
-  manifest texts, and `docs/en.md` / `docs/fr.md`, kept in sync.
-- **Style.** Prettier formats, ESLint catches mistakes. Comments explain why,
-  in English. Tests never touch the network.
+- **The access code never leaves `src/wsdot.js` in clear**: never log a URL, never put the code in a status,
+  an error or /data (only 8 bits of a salted hash of a refused code).
+- **External ids are forever** (`zone:<slot>`, `route:<TravelTimeID>`, `pass:<MountainPassId>`,
+  `terminal:<TerminalID>`), as the keys of `config_schema`, actions and the scene trigger.
+- **Never sooner than the interval**, one request at a time, pauses per source; an unknown value is never
+  published as 0; stale data is never published as new.
+- **Gladys is never waited for** on the reading path nor in a handler.
+- **The container rootfs is read-only.** Write only under `/data`.
+- **Versions belong to the Release workflow**; 0.1.0 was set by hand once (TODO.md).
+- **Changelog**: every user-visible change adds a line under `## [Unreleased]`.
+- **User-facing text** is bilingual (English and French), docs kept in sync. Comments explain why, in English.
+  Tests never touch the network (a local server at most).

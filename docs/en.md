@@ -1,61 +1,94 @@
-# Demo Devices Template
+# WSDOT
 
-This is the user documentation of the integration. Gladys re-hosts this file
-and shows a permanent **Documentation** link to it in the Configuration screen
-(in the user's language, with English as the fallback) — it is when
-configuring that the user needs it most. Keep the short onboarding hints in
-the `section` blocks of the manifest `config_schema`; put the long
-step-by-step (screenshots, troubleshooting…) here.
+Unofficial integration: highway alerts, travel times, mountain pass reports and Washington State Ferries drive-up
+space in Washington State (United States), read from the official **WSDOT Traveler Information API**.
 
-## What you get
+Data: Washington State Department of Transportation (WSDOT), https://wsdot.wa.gov/traffic/api/. This integration
+is not an official source and is not endorsed by WSDOT: check WSDOT before you travel.
 
-Six demo devices show up after installation: a weather station (real data
-from Open-Meteo), a switch, a dimmable light, a smart plug with power
-metering, a motion sensor and a camera.
+> This integration was written from the official documentation of the API and has **never been tested with a
+> real access code** (none was available while it was written): its tests use a fake WSDOT server that answers
+> like the documented services. The refusals of a missing or unknown code were checked against the real API.
 
-## Configuration
+## Access code
 
-1. Open the **Configuration** tab of the integration.
-2. Set the **latitude** and **longitude** the demo weather station should
-   observe (they default to Paris), and pick your temperature unit.
-   The **refresh interval** sets how often the weather station and the
-   plug's power are read: every 5 minutes by default, every minute at most.
-3. Save: the devices appear in the **Discovery** tab, ready to be added.
+The API asks for a free access code: enter your email address on https://wsdot.wa.gov/traffic/api/ and WSDOT
+emails you the code. Paste it in the **Access code** field. It is kept by Gladys in its database, never shown
+again, and sent only to WSDOT (`wsdot.wa.gov`), in the address of each request as the API requires. It never
+appears in the logs, the status or the files of the integration.
 
-The **Prefer the local connection** toggle drives the demo plug: it reports
-the channel it actually uses as a badge (local or cloud), with an orange dot
-when it runs degraded (local refused, cloud fallback).
+## What you can follow
 
-## Actions
+| Device                      | What                                                      | Values                                                  |
+| --------------------------- | --------------------------------------------------------- | ------------------------------------------------------- |
+| Alert zone (up to 3)        | A circle around a point (1 to 100 km) in Washington State | Alerts in effect, high priority alerts, summary         |
+| Travel time route (up to 6) | A WSDOT travel time route (id or name)                    | Current and average travel time (minutes)               |
+| Mountain pass (up to 4)     | Snoqualmie, Stevens, White Pass... (id or name)           | Temperature (°F), conditions and restrictions (text)    |
+| Ferry terminal (up to 4)    | A Washington State Ferries departure terminal             | Drive-up spaces of the next sailing, next sailings text |
 
-- **Test the weather provider** — performs a live request to Open-Meteo and
-  shows the current temperature and humidity under the button.
-- **Identify a device** — pick one of your devices in the list and it will
-  signal itself (the demo light "blinks" in the logs).
+Routes, passes and terminals are typed as a WSDOT id or a name as WSDOT writes it, separated by commas; a part of
+a name works when only one WSDOT name holds it ("Snoqualmie", "Stevens"). Names are known after the first read:
+the status lists what was not found, or what matches several names. An id is followed even before the first read.
 
-## Scenes
+An alert counts in a zone when its start or end point is inside the circle and it is in effect at the time of the
+WSDOT answer (started, not ended). "High priority" means a WSDOT priority of Highest or High.
 
-The integration adds its own cards to the scene editor (Gladys 5.1 or
-later), under the **Integrations** category:
+## Reading pace
 
-- **Motion detected** (trigger) — starts the scene when a demo motion sensor
-  sees something move. Optionally pick the sensor and what moved (person,
-  animal); left empty, any detection matches. The following actions can
-  read what moved with `{{triggerEvent.data.target}}`.
-- **Identify a device** (action) — makes the chosen device signal itself.
-  It returns whether the device could signal itself, so the following
-  actions can depend on it.
+- One request per kind of data for the **whole state** (grouped reads): adding a zone, a route or a terminal adds
+  no request. Only the kinds the configuration uses are read.
+- Alerts, travel times and ferries at the interval (5 to 60 minutes, 10 by default); mountain passes every 30
+  minutes at the most often (their reports change a few times a day).
+- One request at a time, 2 seconds apart. A restart, a reconnection, a saved configuration, Discovery and the test
+  button do not read sooner than the interval (the time of the last attempt is kept in `/data`); a zone added or
+  moved is evaluated against the alerts already read.
+- A 429 (too many requests), a server error or another unexpected answer pauses that kind of data only, 2
+  minutes first (10 for a 429), doubled up to 6 hours, or longer when WSDOT asks for it (`Retry-After`, up to 6 hours);
+  the pause is kept across a restart. The other kinds go on.
 
-## Dashboard
+## Values that are not published
 
-Add the **Demo status** widget to a dashboard: it shows the live
-temperature of the weather station and the power of the office plug, the
-connection the plug currently uses (orange when degraded) and the observed
-location. Its **Identify the light** button makes the demo light signal
-itself.
+An unknown value stays unknown, it is not published as 0:
 
-## Troubleshooting
+- a travel time of 0 minutes (WSDOT has no data on the route) or a missing one;
+- a pass temperature WSDOT leaves empty;
+- the drive-up spaces of a sailing when WSF does not show them, when the sailing serves several destinations (the
+  text lists each one), or when no sailing is listed.
 
-The integration logs everything it does: check the integration logs from the
-Gladys UI (or `docker logs` on the host) with `LOG_LEVEL=debug` for the full
-detail.
+Stale data is not published as new: a travel time older than 2 hours, or a pass report older than 24 hours
+(times of WSDOT, judged against the time of its answer), is not sent; a travel time or a pass report is sent once
+per WSDOT update. A read that fails publishes nothing: Gladys keeps the last values and the status says since when.
+
+## A refused access code
+
+When every kind of data read in a round refuses the code (HTTP 401, or the 400 answers WSDOT gives to an unknown
+code), the integration stops reading: no automatic retry. It reads again when you change the code, or when you
+press **Show the last read** (one try, 5 minutes at least after the last attempt). A code refused by one service
+while another accepts it is not taken as refused: only that service is paused.
+
+## Scene trigger
+
+**New WSDOT alert in a zone**: an alert in effect appears in a zone for the first time, updated or started within
+the last 2 hours. The first read of a zone (or of a moved zone) only learns what is there. Without a believable
+time in the WSDOT answer, no trigger fires. Filters: zone, priority. Variables: alert id, category, high priority,
+road, headline (English), distance from the zone center. At most 10 per zone and per read.
+
+## Status and button
+
+The status tells, per kind of data, the time of the last read, a pause and its end, the counts of each zone, the
+entries not found, and the time of the next read. **Show the last read** shows the same; it reads only to try a
+refused code again.
+
+## Privacy
+
+The zones (which may be your home) stay in the configuration and in Gladys: WSDOT receives no position, the alerts
+of the whole state are filtered here. `/data` keeps only times, pauses, a salted fingerprint of each zone, the ids
+of the alerts already seen, the names WSDOT gives to its routes, passes and terminals, and 8 bits of a salted
+fingerprint of a refused code (enough to notice a new code, useless to guess one).
+
+## Limits
+
+- Texts from WSDOT (headlines, conditions, names) are in English; device names and labels follow the language of
+  the configuration.
+- The WSDOT and WSF APIs may change their format: an answer that cannot be read publishes nothing and the status
+  says so.

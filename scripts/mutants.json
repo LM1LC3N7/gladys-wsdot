@@ -1,0 +1,200 @@
+[
+  {
+    "name": "0 minutes read as a travel time",
+    "file": "src/wsdot.js",
+    "from": "const minutes = (value) => readInt(value, 1, MAX_MINUTES);",
+    "to": "const minutes = (value) => readInt(value, 0, MAX_MINUTES);"
+  },
+  {
+    "name": "hidden drive-up space read",
+    "file": "src/wsdot.js",
+    "from": "raw.DisplayDriveUpSpace === true ? readInt(raw.DriveUpSpaceCount, 0, MAX_SPACES) : null",
+    "to": "readInt(raw.DriveUpSpaceCount, 0, MAX_SPACES)"
+  },
+  {
+    "name": "null temperature read as 0",
+    "file": "src/wsdot.js",
+    "from": "temperatureF: readInt(raw.TemperatureInFahrenheit, -80, 140),",
+    "to": "temperatureF: Number(raw.TemperatureInFahrenheit),"
+  },
+  {
+    "name": "several destinations: first count published",
+    "file": "src/model.js",
+    "from": "next && next.spaces.length === 1 ? next.spaces[0].driveUp : null",
+    "to": "next ? (next.spaces[0]?.driveUp ?? null) : null"
+  },
+  {
+    "name": "stale travel time published",
+    "file": "src/app.js",
+    "from": "if (!this.fresh(item.updated, ref, TRAVEL_STALE)) continue;",
+    "to": ""
+  },
+  {
+    "name": "stale pass report published",
+    "file": "src/app.js",
+    "from": "if (!this.fresh(item.updated, ref, PASS_STALE)) continue;",
+    "to": ""
+  },
+  {
+    "name": "same source time published again",
+    "file": "src/app.js",
+    "from": "if (this.sent.get(sentKey) === sourceTime) continue;",
+    "to": ""
+  },
+  {
+    "name": "one service refusing = code refused",
+    "file": "src/app.js",
+    "from": "answers.every(([, a]) => !a.ok && a.kind === 'denied')",
+    "to": "answers.some(([, a]) => !a.ok && a.kind === 'denied')"
+  },
+  {
+    "name": "any 400 = code refused",
+    "file": "src/wsdot.js",
+    "from": "kind: isCodeRefusal(text) ? 'denied' : 'http'",
+    "to": "kind: 'denied'"
+  },
+  {
+    "name": "redirect followed",
+    "file": "src/wsdot.js",
+    "from": "redirect: 'manual',",
+    "to": "redirect: 'follow',"
+  },
+  {
+    "name": "pause not waited for",
+    "file": "src/app.js",
+    "from": "return Math.max(s.nextDueMono ?? this.monotonic(), s.pauseUntilMono ?? -Infinity);",
+    "to": "return s.nextDueMono ?? this.monotonic();"
+  },
+  {
+    "name": "Retry-After ignored",
+    "file": "src/app.js",
+    "from": "if (Number.isFinite(result.retryAfter) && result.retryAfter > duration)",
+    "to": "if (false)"
+  },
+  {
+    "name": "pause not capped at 6 h",
+    "file": "src/app.js",
+    "from": "duration = Math.min(PAUSE_MAX, Math.max(PAUSE_MIN, duration));",
+    "to": "duration = Math.max(PAUSE_MIN, duration);"
+  },
+  {
+    "name": "pause not doubled",
+    "file": "src/app.js",
+    "from": "duration = PAUSE_5XX_FIRST * 2 ** (pause.level5xx - 1);",
+    "to": "duration = PAUSE_5XX_FIRST;"
+  },
+  {
+    "name": "unreadable /data overwritten",
+    "file": "src/app.js",
+    "from": "if (!this.loaded || this.storeStatus === 'unreadable') return false;",
+    "to": "if (!this.loaded) return false;"
+  },
+  {
+    "name": "future /data date believed",
+    "file": "src/app.js",
+    "from": "if (raw.lastAttemptAt > wall) state.future = true;\n      else entry.lastAttemptAt = raw.lastAttemptAt;",
+    "to": "entry.lastAttemptAt = raw.lastAttemptAt;"
+  },
+  {
+    "name": "moved zone keeps its baseline",
+    "file": "src/app.js",
+    "from": "const baseline = !previous || previous.fingerprint !== fingerprint;",
+    "to": "const baseline = !previous;"
+  },
+  {
+    "name": "old alert announced",
+    "file": "src/app.js",
+    "from": "if (latest !== null && at - latest <= FRESH_ALERT) fresh.push(match);",
+    "to": "fresh.push(match);"
+  },
+  {
+    "name": "future alert counted",
+    "file": "src/model.js",
+    "from": "if (alert.start !== null && alert.start > at) return false;",
+    "to": ""
+  },
+  {
+    "name": "ended alert counted",
+    "file": "src/model.js",
+    "from": "if (alert.end !== null && alert.end <= at) return false;",
+    "to": ""
+  },
+  {
+    "name": "streamed body not bounded",
+    "file": "src/wsdot.js",
+    "from": "if (size > max) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "announced length not checked",
+    "file": "src/wsdot.js",
+    "from": "Number.isFinite(declared) && declared > MAX_BODY_BYTES",
+    "to": "false"
+  },
+  {
+    "name": "no gap between requests",
+    "file": "src/app.js",
+    "from": "const wait = this.lastRequestMono + REQUEST_GAP - this.monotonic();",
+    "to": "const wait = 0;"
+  },
+  {
+    "name": "passes read at the interval",
+    "file": "src/app.js",
+    "from": "return source === 'passes' ? Math.max(interval, PASSES_MIN_INTERVAL) : interval;",
+    "to": "return interval;"
+  },
+  {
+    "name": "restart reads at once",
+    "file": "src/app.js",
+    "from": "s.nextDueMono = mono + Math.min(interval, Math.max(0, last + interval - wall));",
+    "to": "s.nextDueMono = mono;"
+  },
+  {
+    "name": "unreadable /data reads at once",
+    "file": "src/app.js",
+    "from": "s.nextDueMono = this.startMono + REFRESH_MIN * MINUTE;",
+    "to": "s.nextDueMono = mono;"
+  },
+  {
+    "name": "new code does not lift the refusal",
+    "file": "src/app.js",
+    "from": "if (refused && refused.fp !== this.codeFingerprint(config.accessCode)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "button retries without delay",
+    "file": "src/app.js",
+    "from": "if (wait > 0) return M.retryLater({ at: formatTime(wall + wait, 'en') });",
+    "to": ""
+  },
+  {
+    "name": "access code layout not checked",
+    "file": "src/config.js",
+    "from": "!CODE_PATTERN.test(source.access_code.trim())",
+    "to": "false"
+  },
+  {
+    "name": "mostly unreadable answer accepted",
+    "file": "src/wsdot.js",
+    "from": "if (json.length > 0 && skipped * 2 > json.length) return null;",
+    "to": ""
+  },
+  {
+    "name": "stop leaves the request in flight",
+    "file": "src/app.js",
+    "from": "    this.requestAbort?.abort();\n    this.requestAbort = null;\n    if (this.reloadTimer)",
+    "to": "    if (this.reloadTimer)"
+  },
+  {
+    "name": "a failed read publishes nothing: read published from an old cache",
+    "file": "src/app.js",
+    "from": "if (replay && this.monotonic() - cache.readMono > this.intervalOf(source)) return;",
+    "to": ""
+  },
+  {
+    "name": "states awaited in a handler path",
+    "file": "src/handlers.js",
+    "from": "app.start(config).catch(quiet('Start'));",
+    "to": "await app.start(config); await new Promise(() => {});"
+  }
+]

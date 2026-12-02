@@ -241,7 +241,8 @@ test('refusal: every source refuses the code; nothing more until a new code', as
     passes: refusal.traffic,
     ferries: refusal.ferries,
   });
-  const store = createMemoryStore();
+  // A fixed salt: the 8-bit fingerprints of the two codes differ (52, 5b), never a 1/256 collision.
+  const store = createMemoryStore({ salt: '0'.repeat(32) });
   const t = await setup({ api, store });
   await t.begin();
   assert.equal(api.calls.length, 4);
@@ -261,7 +262,7 @@ test('refusal: every source refuses the code; nothing more until a new code', as
   api.world = createApi().world;
   await t2.fake.configUpdated({ ...CONFIG, access_code: 'ffffffff-1111-4111-8111-000000000000' });
   await t2.app.idle();
-  await t2.wait(10 * SECOND);
+  await t2.until(() => api.calls.length >= 8, 20 * SECOND);
   assert.equal(api.calls.length, 8);
   assert.equal(store.data.refused, null);
   assert.equal(t2.fake.connectionStatus.connected, true);
@@ -298,11 +299,11 @@ test('a code refused by one service while another accepts it is not a refusal', 
   const t = await setup({ api, store });
   await t.begin();
   assert.equal(store.data.refused, null);
-  assert.equal(store.data.sources.ferries.pause.kind, 'http');
+  assert.equal(store.data.sources.ferries.pause.kind, 'denied');
   assert.equal(t.fake.connectionStatus.connected, true);
   assert.match(
     t.fake.connectionStatus.message.en,
-    /Ferries: unexpected answer from WSDOT \(HTTP 400\), paused/i,
+    /Ferries: access code not accepted on this service \(HTTP 400\), paused/i,
   );
   await t.app.stop();
 });
@@ -818,4 +819,123 @@ test('scene texts bounded in UTF-16 units without cutting a character', async ()
   });
   assert.ok(data.headline.length <= 900);
   assert.equal(data.headline.length % 2, 0);
+});
+
+const revoked = () => ({
+  alerts: refusal.missing,
+  travel: refusal.traffic,
+  passes: refusal.traffic,
+  ferries: refusal.ferries,
+});
+
+test('refused code: no pause left behind; a new code reads every source at once', async () => {
+  const api = createApi(revoked());
+  // A fixed salt: the 8-bit fingerprints of the two codes differ (52, 5b), never a 1/256 collision.
+  const store = createMemoryStore({ salt: '0'.repeat(32) });
+  const t = await setup({ api, store });
+  await t.begin();
+  assert.ok(store.data.refused);
+  for (const source of ['alerts', 'travel', 'passes', 'ferries']) {
+    assert.equal(store.data.sources[source].pause, undefined, `${source}: no pause kept`);
+  }
+  await t.wait(HOUR);
+  assert.equal(api.calls.length, 4, 'no automatic try');
+  api.world = createApi().world;
+  const at = t.clock.elapsed;
+  await within(
+    t.fake.configUpdated({ ...CONFIG, access_code: 'ffffffff-1111-4111-8111-000000000000' }),
+  );
+  await t.app.idle();
+  // A pause left behind would hold a source 2 minutes at least: 30 s tells.
+  await t.until(() => api.calls.length >= 8, 30 * SECOND);
+  const fresh = api.calls.slice(4);
+  assert.deepEqual(
+    fresh.map((c) => c.source),
+    ['alerts', 'travel', 'passes', 'ferries'],
+  );
+  assert.ok(fresh.every((c) => c.at - at <= 30 * SECOND));
+  await t.app.stop();
+});
+
+test('refused code, zone + passes: a single refusal first, then the code refused: no hidden retry', async () => {
+  let passesDenied = false;
+  const api = createApi({
+    alerts: refusal.missing,
+    passes: (a) => (passesDenied ? refusal.missing(a) : [{ ...createApi().world.passes(a)[0] }]),
+  });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '' };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  assert.equal(store.data.refused, null, 'passes accepted it');
+  assert.equal(store.data.sources.alerts.pause.kind, 'denied');
+  passesDenied = true;
+  await t.wait(30 * MINUTE + 10 * SECOND);
+  assert.ok(store.data.refused, 'every needed source refused');
+  assert.equal(store.data.sources.alerts.pause, undefined, 'the service pause is lifted');
+  const calls = api.calls.length;
+  await t.wait(3 * HOUR);
+  assert.equal(api.calls.length, calls, 'nothing read until the button or a new code');
+  await t.app.stop();
+});
+
+test('the button pressed 5 times: each press reads every source once, nothing between', async () => {
+  const api = createApi(revoked());
+  const store = createMemoryStore();
+  const t = await setup({ api, store });
+  await t.begin();
+  for (let press = 1; press <= 5; press += 1) {
+    await t.wait(6 * MINUTE);
+    const before = api.calls.length;
+    assert.equal(before, 4 * press, `nothing between two presses (${press})`);
+    const ack = await within(t.fake.action('test'));
+    assert.match(JSON.stringify(ack), /tried again now/);
+    await t.wait(10 * SECOND);
+    assert.deepEqual(
+      api.calls.slice(before).map((c) => c.source),
+      ['alerts', 'travel', 'passes', 'ferries'],
+    );
+    assert.ok(store.data.refused, 'refused again');
+  }
+  await t.app.stop();
+});
+
+test('an old refusal of one service does not combine with a later one of another', async () => {
+  let alertsDenied = false;
+  const api = createApi({
+    passes: refusal.missing,
+    alerts: (a) => (alertsDenied ? refusal.traffic(a) : [alert(1, {}, a.clock.wall())]),
+  });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '' };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  // The passes refuse at 0 min, then fail on the network (says nothing of the code).
+  api.world.passes = () => 'network';
+  await t.wait(30 * MINUTE + 10 * SECOND);
+  alertsDenied = true;
+  await t.wait(10 * MINUTE);
+  assert.equal(store.data.refused, null);
+  await t.app.stop();
+});
+
+test('a service refusal older than two of its intervals no longer counts', async () => {
+  let alertsDenied = false;
+  const api = createApi({
+    passes: refusal.missing,
+    alerts: (a) => (alertsDenied ? refusal.traffic(a) : [alert(1, {}, a.clock.wall())]),
+  });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '' };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  assert.equal(t.app.src.passes.auth, 'denied');
+  // As if the passes refusal were 61 minutes old (two intervals of 30 min).
+  t.app.src.passes.authMono -= 61 * MINUTE;
+  alertsDenied = true;
+  await t.wait(10 * MINUTE);
+  assert.equal(api.count('alerts'), 2);
+  assert.equal(api.count('passes'), 1);
+  assert.equal(store.data.refused, null);
+  await t.app.stop();
 });

@@ -90,6 +90,8 @@ const AHEAD = 5 * MINUTE;
 const isTime = (value) => Number.isFinite(value) && value > 0;
 /** The answers that pause their source: 429, 5xx, other unexpected statuses. */
 const PAUSING = ['rate', 'server', 'http'];
+/** The pause kinds /data may hold. */
+const PAUSE_KINDS = [...PAUSING, 'denied'];
 const NO_PAUSE = () => ({
   until: null,
   kind: null,
@@ -97,6 +99,7 @@ const NO_PAUSE = () => ({
   level429: 0,
   level5xx: 0,
   levelHttp: 0,
+  levelDenied: 0,
 });
 const bounded = (ms) => Math.min(DELAY_MAX, Math.max(0, Number.isFinite(ms) ? ms : 0));
 
@@ -145,6 +148,7 @@ export class WsdotApp {
           pauseUntilMono: null,
           forceDue: false,
           auth: null,
+          authMono: null,
           result: null,
           cache: null,
         },
@@ -321,6 +325,7 @@ export class WsdotApp {
       this.logger.info('A new access code: the refusal is lifted');
       this.persisted.refused = null;
       for (const source of SOURCES) this.src[source].auth = null;
+      this.liftDeniedPauses();
       for (const source of this.needed()) this.src[source].forceDue = true;
       await this.persist();
       if (gen !== this.gen) return;
@@ -652,6 +657,7 @@ export class WsdotApp {
       this.logger.info('Test button: the refused access code is tried again');
       this.persisted.refused = null;
       for (const source of SOURCES) this.src[source].auth = null;
+      this.liftDeniedPauses();
       for (const source of this.needed()) this.src[source].forceDue = true;
       this.syncFromData();
       this.scheduleCycle(this.gen);
@@ -758,21 +764,45 @@ export class WsdotApp {
       return;
     }
     if (answer.kind !== 'denied') {
+      // Any other answer says nothing of the code: an older refusal no longer counts.
+      s.auth = null;
       this.onFailed(source, answer);
       return;
     }
     s.auth = 'denied';
+    s.authMono = this.monotonic();
     const needed = this.needed();
-    if (needed.length > 0 && needed.every((n) => this.src[n].auth === 'denied')) {
+    if (needed.length > 0 && needed.every((n) => this.deniedRecently(n))) {
       this.refuse(needed);
       return;
     }
-    this.startPause(source, { ...answer, kind: 'http' });
+    // Paused as "refused by this service", lifted with the refusal of the code.
+    this.startPause(source, answer);
     this.onFailed(source, answer);
+  }
+
+  /** A refusal of this service seen within two of its intervals. */
+  deniedRecently(source) {
+    const s = this.src[source];
+    return s.auth === 'denied' && this.monotonic() - s.authMono <= 2 * this.intervalOf(source);
+  }
+
+  /**
+   * The pauses of the services that refused the code: lifted when the code is
+   * refused (no hidden retry later), tried again by the button or replaced.
+   */
+  liftDeniedPauses() {
+    for (const source of SOURCES) {
+      const entry = this.persisted.sources[source];
+      if (entry?.pause?.kind !== 'denied') continue;
+      delete entry.pause;
+      this.src[source].pauseUntilMono = null;
+    }
   }
 
   refuse(sources) {
     this.logger.warn(`WSDOT refused the access code (${sources.join(', ')})`);
+    this.liftDeniedPauses();
     this.persisted.refused = { fp: this.codeFingerprint(this.config.accessCode), at: this.now() };
     for (const source of sources) {
       this.src[source].auth = null;
@@ -891,6 +921,9 @@ export class WsdotApp {
     } else if (result.kind === 'server') {
       pause.level5xx = Math.min(pause.level5xx + 1, PAUSE_LEVEL_MAX);
       duration = PAUSE_5XX_FIRST * 2 ** (pause.level5xx - 1);
+    } else if (result.kind === 'denied') {
+      pause.levelDenied = Math.min((pause.levelDenied ?? 0) + 1, PAUSE_LEVEL_MAX);
+      duration = PAUSE_5XX_FIRST * 2 ** (pause.levelDenied - 1);
     } else {
       pause.levelHttp = Math.min(pause.levelHttp + 1, PAUSE_LEVEL_MAX);
       duration = PAUSE_5XX_FIRST * 2 ** (pause.levelHttp - 1);
@@ -1284,7 +1317,7 @@ export function sanitize(data, wall) {
     if (raw.pause && typeof raw.pause === 'object') {
       entry.pause = {
         until: isTime(raw.pause.until) ? raw.pause.until : null,
-        kind: PAUSING.includes(raw.pause.kind) ? raw.pause.kind : 'http',
+        kind: PAUSE_KINDS.includes(raw.pause.kind) ? raw.pause.kind : 'http',
         status:
           Number.isInteger(raw.pause.status) && raw.pause.status >= 100 && raw.pause.status <= 599
             ? raw.pause.status
@@ -1292,6 +1325,7 @@ export function sanitize(data, wall) {
         level429: level(raw.pause.level429),
         level5xx: level(raw.pause.level5xx),
         levelHttp: level(raw.pause.levelHttp),
+        levelDenied: level(raw.pause.levelDenied),
       };
     }
     state.sources[source] = entry;

@@ -44,7 +44,7 @@
   {
     "name": "one service refusing = code refused",
     "file": "src/app.js",
-    "from": "needed.every((n) => this.src[n].auth === 'denied')",
+    "from": "needed.every((n) => this.deniedRecently(n))",
     "to": "true"
   },
   {
@@ -244,5 +244,23 @@
     "file": "src/app.js",
     "from": "if (out.length + char.length > SCENE_TEXT_MAX) break;",
     "to": "if ([...out].length + 1 > SCENE_TEXT_MAX) break;"
+  },
+  {
+    "name": "service pauses kept after a refusal",
+    "file": "src/app.js",
+    "from": "    this.liftDeniedPauses();\n    this.persisted.refused = {",
+    "to": "    this.persisted.refused = {"
+  },
+  {
+    "name": "other answer keeps an old refusal",
+    "file": "src/app.js",
+    "from": "      s.auth = null;\n      this.onFailed(source, answer);",
+    "to": "      this.onFailed(source, answer);"
+  },
+  {
+    "name": "refusal of a service never ages",
+    "file": "src/app.js",
+    "from": "return s.auth === 'denied' && this.monotonic() - s.authMono <= 2 * this.intervalOf(source);",
+    "to": "return s.auth === 'denied';"
   }
 ]

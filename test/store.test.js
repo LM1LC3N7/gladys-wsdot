@@ -60,6 +60,7 @@ test('sanitize: odd values dropped, a date in the future flagged, refusal bounde
     level429: 0,
     level5xx: 0,
     levelHttp: 0,
+    levelDenied: 0,
   });
   assert.equal(s.sources.travel.lastAttemptAt, wall - 1000);
   assert.equal(s.sources.cameras, undefined);

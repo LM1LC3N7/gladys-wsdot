@@ -49,6 +49,10 @@
   handlers answer at once (lesson of the waves 1-2 of lot 25).
 - **/data**: unreadable or slower than 2 s: never overwritten, read again every 10 s and merged; until then the
   first read waits 5 min after the start.
+- **Service refusals** (review r2): a service refusing the code alone is paused with its own kind (`denied`,
+  shown as such); those pauses are lifted when the code is refused, by the button and by a new code, so no
+  hidden retry follows a refusal. A service refusal counts for two of its intervals, and any other answer of
+  that service (network, 5xx...) forgets it.
 - **Stop** (review r1 B2): a `stopped` flag set by `stop()`, cleared by the next configuration; a /data reload
   in progress at the stop is dropped (no merge, no timer, no read).
 - **Alerts in effect** (review r1): listed, `EventStatus` not closed (closed/cleared/inactive/ended, case ignored),

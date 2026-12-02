@@ -308,7 +308,11 @@ export async function setup({
     await wait(10 * SECOND);
     await app.drained();
   };
-  return { app, gladys, fake: gladys.fake, clock, store, api, wait, begin, lines, wall };
+  /** Virtual time moved 1 s at a time until `cond()` or `max` ms (bounded, never hangs). */
+  const until = async (cond, max) => {
+    for (let spent = 0; spent < max && !cond(); spent += SECOND) await wait(SECOND);
+  };
+  return { app, gladys, fake: gladys.fake, clock, store, api, wait, until, begin, lines, wall };
 }
 
 /** The values published for a feature, in order. */

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { codeFingerprints } from '../src/app.js';
 import { createMemoryStore } from '../src/store.js';
 import {
   CODE,
@@ -241,12 +242,13 @@ test('refusal: every source refuses the code; nothing more until a new code', as
     passes: refusal.traffic,
     ferries: refusal.ferries,
   });
-  // A fixed salt: the 8-bit fingerprints of the two codes differ (52, 5b), never a 1/256 collision.
-  const store = createMemoryStore({ salt: '0'.repeat(32) });
+  // A random salt: the new code is told from the refused one whatever their fingerprints.
+  const store = createMemoryStore();
   const t = await setup({ api, store });
   await t.begin();
   assert.equal(api.calls.length, 4);
-  assert.match(store.data.refused.fp, /^[0-9a-f]{2}$/);
+  assert.deepEqual(Object.keys(store.data.refused).sort(), ['at', 'fp', 'fp2']);
+  assert.match(store.data.refused.fp + store.data.refused.fp2, /^[0-9a-f]{4}$/);
   assert.equal(t.fake.connectionStatus.connected, false);
   assert.match(t.fake.connectionStatus.message.en, /WSDOT refused the access code/);
   await t.wait(3 * HOUR);
@@ -830,8 +832,7 @@ const revoked = () => ({
 
 test('refused code: no pause left behind; a new code reads every source at once', async () => {
   const api = createApi(revoked());
-  // A fixed salt: the 8-bit fingerprints of the two codes differ (52, 5b), never a 1/256 collision.
-  const store = createMemoryStore({ salt: '0'.repeat(32) });
+  const store = createMemoryStore();
   const t = await setup({ api, store });
   await t.begin();
   assert.ok(store.data.refused);
@@ -936,6 +937,151 @@ test('a service refusal older than two of its intervals no longer counts', async
   await t.wait(10 * MINUTE);
   assert.equal(api.count('alerts'), 2);
   assert.equal(api.count('passes'), 1);
+  assert.equal(store.data.refused, null);
+  await t.app.stop();
+});
+
+// --- Review r3: a new code is always tried, whatever its fingerprints --------
+
+const SALT = '0'.repeat(32);
+/** Under SALT, BOTH 8-bit fingerprints of this code are those of CODE (fe, fc): 1 code in 65536. */
+const BOTH = 'ffffffff-1111-4111-8111-00000000e5fd';
+/** Under SALT, the first fingerprint only is that of CODE (the case replayed in review r3). */
+const FIRST = 'ffffffff-1111-4111-8111-0000000000f6';
+const pair = (refused) => ({ fp: refused.fp, fp2: refused.fp2 });
+
+/** A first process whose code every source refuses, under SALT; stopped. */
+async function refusedStore() {
+  const api = createApi(revoked());
+  const store = createMemoryStore({ salt: SALT });
+  const t = await setup({ api, store });
+  await t.begin();
+  await t.app.stop();
+  assert.deepEqual(pair(store.data.refused), codeFingerprints(CODE, SALT));
+  return { store, wall: t.clock.wall(), lines: t.lines };
+}
+
+/** The four sources read within 30 s, nothing refused, no code anywhere it must not be. */
+async function readsAtOnce(t, api, code, from = 0) {
+  const at = t.clock.elapsed;
+  await t.until(() => api.calls.length >= from + 4, 30 * SECOND);
+  const fresh = api.calls.slice(from);
+  assert.deepEqual(
+    fresh.map((c) => c.source),
+    ['alerts', 'travel', 'passes', 'ferries'],
+  );
+  assert.ok(fresh.every((c) => c.at - at <= 30 * SECOND && c.url.includes(code)));
+  assert.equal(t.store.data.refused, null);
+  assert.equal(t.fake.connectionStatus.connected, true);
+  const all = JSON.stringify([t.lines, t.store.data, t.fake.connectionStatuses]);
+  assert.ok(!all.includes(CODE) && !all.includes(code));
+}
+
+test('test codes: BOTH matches the two fingerprints of CODE, FIRST the first one only', () => {
+  const ref = codeFingerprints(CODE, SALT);
+  assert.deepEqual(codeFingerprints(BOTH, SALT), ref);
+  assert.equal(codeFingerprints(FIRST, SALT).fp, ref.fp);
+  assert.notEqual(codeFingerprints(FIRST, SALT).fp2, ref.fp2);
+});
+
+test('r3: in the process, a new code whose fingerprints match the refused one is tried at once', async () => {
+  const api = createApi(revoked());
+  const store = createMemoryStore({ salt: SALT });
+  const t = await setup({ api, store });
+  await t.begin();
+  assert.ok(store.data.refused);
+  await t.wait(HOUR);
+  api.world = createApi().world;
+  await t.app.start({ ...CONFIG, access_code: BOTH });
+  await readsAtOnce(t, api, BOTH, 4);
+  await t.app.stop();
+});
+
+test('r3: after a restart, a new code matching the first fingerprint only is tried at once', async () => {
+  const { store, wall } = await refusedStore();
+  const api = createApi();
+  const config = { ...CONFIG, access_code: FIRST };
+  const t = await setup({ api, store, config, start: wall + HOUR });
+  await t.app.start(config);
+  await readsAtOnce(t, api, FIRST);
+  await t.app.stop();
+});
+
+test('r3: restarted with the refused code, any other code is then tried (compared whole)', async () => {
+  const { store, wall } = await refusedStore();
+  const api = createApi(revoked());
+  const t = await setup({ api, store, start: wall + HOUR });
+  await t.app.start(CONFIG);
+  await t.wait(2 * HOUR);
+  assert.equal(api.calls.length, 0, 'the refused code: nothing read');
+  // The refused code saved again (another field changed): still refused.
+  await t.app.start({ ...CONFIG, zone1_name: 'Work' });
+  await t.wait(HOUR);
+  assert.equal(api.calls.length, 0, 'the same code saved again: nothing read');
+  api.world = createApi().world;
+  await t.app.start({ ...CONFIG, access_code: BOTH });
+  await readsAtOnce(t, api, BOTH);
+  await t.app.stop();
+});
+
+test('/data unreadable at the start: its refusal, read again later, holds the same code only', async () => {
+  // The same code: still refused once /data is read again, nothing read.
+  const first = await refusedStore();
+  first.store.status = 'unreadable';
+  const api = createApi();
+  const t = await setup({ api, store: first.store, start: first.wall + HOUR });
+  await t.app.start(CONFIG);
+  await t.wait(20 * SECOND);
+  first.store.status = undefined;
+  await t.wait(2 * HOUR);
+  assert.equal(api.calls.length, 0);
+  // Kept under the salt of this process, for this code.
+  assert.notEqual(first.store.data.salt, SALT);
+  assert.deepEqual(pair(first.store.data.refused), codeFingerprints(CODE, first.store.data.salt));
+  await t.app.stop();
+
+  // Another code: tried as soon as /data is read again (not 5 min after the start).
+  const second = await refusedStore();
+  second.store.status = 'unreadable';
+  const api2 = createApi();
+  const config = { ...CONFIG, access_code: FIRST };
+  const t2 = await setup({ api: api2, store: second.store, config, start: second.wall + HOUR });
+  await t2.app.start(config);
+  await t2.wait(20 * SECOND);
+  assert.equal(api2.calls.length, 0, 'unreadable /data: nothing yet');
+  second.store.status = undefined;
+  await readsAtOnce(t2, api2, FIRST);
+  assert.ok(api2.calls[0].at < 2 * MINUTE);
+  await t2.app.stop();
+});
+
+test('a new code: a service refusal of the old one neither combines with it nor holds it', async () => {
+  // Zone + passes: the passes refuse CODE, the alerts accept it; FIRST the other way round.
+  const api = createApi({
+    alerts: (a, call) =>
+      call.url.includes(CODE) ? [alert(1, {}, a.clock.wall())] : refusal.traffic(a),
+    passes: (a, call) =>
+      call.url.includes(CODE) ? refusal.missing(a) : createApi().world.passes(a, call),
+  });
+  const store = createMemoryStore();
+  const config = { ...CONFIG, travel_times: '', ferry_terminals: '' };
+  const t = await setup({ api, store, config });
+  await t.begin();
+  assert.equal(t.app.src.passes.auth, 'denied');
+  // As if the passes had refused CODE for hours: a denied pause of 5 h.
+  t.app.persisted.sources.passes.pause.until = t.clock.wall() + 5 * HOUR;
+  t.app.src.passes.pauseUntilMono = t.clock.monotonic() + 5 * HOUR;
+  await t.app.start({ ...config, access_code: FIRST });
+  await t.wait(0);
+  assert.equal(store.data.sources.passes.pause, undefined, 'the old code pause is lifted');
+  // 10 min: the alerts refuse FIRST; the passes have not answered it yet: no refusal.
+  await t.wait(10 * MINUTE + 10 * SECOND);
+  assert.equal(api.count('alerts'), 2);
+  assert.equal(store.data.refused, null);
+  // 30 min: the passes read FIRST at their interval, not after the old pause.
+  await t.wait(21 * MINUTE);
+  assert.equal(api.count('passes'), 2);
+  assert.equal(t.app.src.passes.auth, 'ok');
   assert.equal(store.data.refused, null);
   await t.app.stop();
 });

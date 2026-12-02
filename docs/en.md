@@ -73,8 +73,10 @@ the text "No sailing listed".
 
 When every kind of data the configuration uses refuses the code (HTTP 401, or the 400 answers WSDOT gives to an
 unknown code), none having accepted it since, the integration stops reading: no automatic retry. It reads again when you change the code, or when you
-press **Show the last read** (one try, 5 minutes at least after the last attempt). A code refused by one service
-while another accepts it is not taken as refused: only that service is paused.
+press **Show the last read** (one try, 5 minutes at least after the last attempt). A new code is tried at once; after
+a restart it is told from the refused one by two 8-bit fingerprints, which miss it once in 65536 (press the button
+then). A code refused by one service while another accepts it is not taken as refused: only that service is paused,
+until the end of the pause or a new code.
 
 ## Scene trigger
 
@@ -93,8 +95,8 @@ refused code again.
 
 The zones (which may be your home) stay in the configuration and in Gladys: WSDOT receives no position, the alerts
 of the whole state are filtered here. `/data` keeps only times, pauses, a salted fingerprint of each zone, the ids
-of the alerts already seen, the names WSDOT gives to its routes, passes and terminals, and 8 bits of a salted
-fingerprint of a refused code (enough to notice a new code, useless to guess one).
+of the alerts already seen, the names WSDOT gives to its routes, passes and terminals, and two 8-bit salted
+fingerprints of a refused code (enough to notice a new code, useless to guess one).
 
 ## Limits
 

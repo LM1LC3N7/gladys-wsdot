@@ -36,8 +36,8 @@
   2 min, doubled, 1 min-6 h, `Retry-After` honoured, kept in /data.
 - **Refusal** (review r1 B1): only when every kind the configuration needs refuses the code, none having
   accepted it since (last answer per kind, in memory; reset by a new code or the button) (401, or the 400 bodies seen for an unknown
-  code); a single service refusing while another accepts is paused like an error. Kept in /data with 8 bits of a
-  salted hash of the code; lifted by another code (a 1/256 collision is lifted by the button) or by the test
+  code); a single service refusing while another accepts is paused like an error. Kept in /data with two 8-bit
+  fingerprints (one salted hash under two labels, never more, never the code); lifted by another code or by the test
   button (one round, 5 min at least after the last attempt). No automatic retry.
 - **Redirects are never followed** (`redirect: 'manual'`, read as an unexpected answer): the code stays at WSDOT.
 - **Unknown values**: travel time 0 or absent, temperature null, drive-up space hidden or several destinations:
@@ -52,7 +52,12 @@
 - **Service refusals** (review r2): a service refusing the code alone is paused with its own kind (`denied`,
   shown as such); those pauses are lifted when the code is refused, by the button and by a new code, so no
   hidden retry follows a refusal. A service refusal counts for two of its intervals, and any other answer of
-  that service (network, 5xx...) forgets it.
+  that service (network, 5xx...) forgets it. A new code forgets the refusals and pauses of the old one; after a
+  restart (the old code unknown) a service pause runs out (6 h at most).
+- **A new code is always tried** (review r3): the refused code is kept whole in memory only (never in /data nor a
+  log), so any other code lifts the refusal in the process, whatever its fingerprints. After a restart the two
+  8-bit fingerprints tell it (missed once in 65536: the button lifts that case); a code matching them is then held
+  whole. A refusal of a /data unreadable at the start and read later holds only the code it was written for.
 - **Stop** (review r1 B2): a `stopped` flag set by `stop()`, cleared by the next configuration; a /data reload
   in progress at the stop is dropped (no merge, no timer, no read).
 - **Alerts in effect** (review r1): listed, `EventStatus` not closed (closed/cleared/inactive/ended, case ignored),

@@ -67,8 +67,18 @@ test('sanitize: odd values dropped, a date in the future flagged, refusal bounde
   assert.deepEqual(s.zones, { 1: { fingerprint: 'f', seen: { 12: wall } } });
   assert.deepEqual(s.catalog.passes, { 11: 'Snoqualmie' });
   assert.equal({}.polluted, undefined);
-  assert.deepEqual(sanitize({ refused: { fp: 'ab', at: wall } }, wall).refused, {
+  assert.deepEqual(sanitize({ refused: { fp: 'ab', fp2: '0c', at: wall } }, wall).refused, {
     fp: 'ab',
+    fp2: '0c',
     at: wall,
   });
+  // Without both 8-bit fingerprints a refusal cannot tell a new code: dropped.
+  for (const refused of [
+    { fp: 'ab', at: wall },
+    { fp: 'ab', fp2: '0c1', at: wall },
+    { fp: 'ab', fp2: 'zz', at: wall },
+    { fp: 'ab', fp2: '0c', at: wall + 1 },
+  ]) {
+    assert.equal(sanitize({ refused }, wall).refused, null);
+  }
 });

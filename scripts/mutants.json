@@ -158,7 +158,7 @@
   {
     "name": "new code does not lift the refusal",
     "file": "src/app.js",
-    "from": "if (refused && refused.fp !== this.codeFingerprint(config.accessCode)) {",
+    "from": "if (refused && !this.isRefusedCode(config.accessCode)) {",
     "to": "if (false) {"
   },
   {
@@ -262,5 +262,59 @@
     "file": "src/app.js",
     "from": "return s.auth === 'denied' && this.monotonic() - s.authMono <= 2 * this.intervalOf(source);",
     "to": "return s.auth === 'denied';"
+  },
+  {
+    "name": "r3: in the process, a new code told by its fingerprints only",
+    "file": "src/app.js",
+    "from": "if (this.refusedCode !== null) return code === this.refusedCode;",
+    "to": ""
+  },
+  {
+    "name": "r3: second fingerprint not compared",
+    "file": "src/app.js",
+    "from": "return refused.fp === mine.fp && refused.fp2 === mine.fp2;",
+    "to": "return refused.fp === mine.fp;"
+  },
+  {
+    "name": "r3: refused code not remembered at the refusal",
+    "file": "src/app.js",
+    "from": "    this.refusedCode = this.config.accessCode;\n",
+    "to": ""
+  },
+  {
+    "name": "r3: refusal of /data not tied to the code in use",
+    "file": "src/app.js",
+    "from": "    } else if (refused) this.refusedCode = config.accessCode;",
+    "to": "    }"
+  },
+  {
+    "name": "r3: refusal of /data read late holds another code",
+    "file": "src/app.js",
+    "from": "if (!fingerprintsMatch(loaded.refused, code, loaded.salt)) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "r3: refusal of /data read late dropped for the same code",
+    "file": "src/app.js",
+    "from": "    this.refusedCode = code;\n    return { ...codeFingerprints(code, mine.salt), at: loaded.refused.at };",
+    "to": "    return null;"
+  },
+  {
+    "name": "r3: a new code keeps the service refusals of the old one",
+    "file": "src/app.js",
+    "from": "      for (const source of SOURCES) this.src[source].auth = null;\n      lifted = this.liftDeniedPauses();",
+    "to": "      lifted = this.liftDeniedPauses();"
+  },
+  {
+    "name": "r3: a new code keeps the denied pauses of the old one",
+    "file": "src/app.js",
+    "from": "      for (const source of SOURCES) this.src[source].auth = null;\n      lifted = this.liftDeniedPauses();",
+    "to": "      for (const source of SOURCES) this.src[source].auth = null;"
+  },
+  {
+    "name": "r3: the same code saved again lifts the refusal",
+    "file": "src/app.js",
+    "from": "if (this.refusedCode !== null) return code === this.refusedCode;",
+    "to": "if (this.refusedCode !== null) return false;"
   }
 ]

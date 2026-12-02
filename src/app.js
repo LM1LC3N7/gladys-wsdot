@@ -155,6 +155,14 @@ export class WsdotApp {
       ]),
     );
     this.okInProcess = false;
+    /**
+     * The refused access code, whole, in memory only (never in /data, a log
+     * or a status): set by a refusal in this process or by a refusal of /data
+     * whose fingerprints match the code in use. Any other code is new.
+     */
+    this.refusedCode = null;
+    /** The code of the last configuration applied (memory only): tells a changed code. */
+    this.appliedCode = null;
     /** Set by stop(), cleared by the next configuration: nothing runs meanwhile. */
     this.stopped = false;
 
@@ -319,14 +327,23 @@ export class WsdotApp {
       this.queueStatus(false, this.withErrors(M.nothing));
       return;
     }
-    // A refused code replaced by another one: tried at once.
-    const refused = this.persisted.refused;
-    if (refused && refused.fp !== this.codeFingerprint(config.accessCode)) {
-      this.logger.info('A new access code: the refusal is lifted');
-      this.persisted.refused = null;
+    // Another code than the last one applied: what the services said of the
+    // old one (a service refusing it, its pause) no longer counts.
+    const codeChanged = this.appliedCode !== null && this.appliedCode !== config.accessCode;
+    this.appliedCode = config.accessCode;
+    let lifted = false;
+    if (codeChanged) {
       for (const source of SOURCES) this.src[source].auth = null;
-      this.liftDeniedPauses();
-      for (const source of this.needed()) this.src[source].forceDue = true;
+      lifted = this.liftDeniedPauses();
+    }
+    // A refused code replaced by another one: tried at once, always.
+    const refused = this.persisted.refused;
+    if (refused && !this.isRefusedCode(config.accessCode)) {
+      this.logger.info('A new access code: the refusal is lifted');
+      this.liftRefusal();
+      lifted = true;
+    } else if (refused) this.refusedCode = config.accessCode;
+    if (lifted) {
       await this.persist();
       if (gen !== this.gen) return;
     }
@@ -524,9 +541,7 @@ export class WsdotApp {
     const zones = { ...loaded.zones, ...mine.zones };
     this.persisted = {
       salt: mine.salt,
-      // A refusal written by an earlier process counts only if nothing was
-      // read since with any code.
-      refused: mine.refused ?? (this.okInProcess ? null : loaded.refused),
+      refused: this.mergeRefusal(mine, loaded),
       sources,
       zones: loaded.salt === mine.salt ? zones : mine.zones,
       catalog,
@@ -560,9 +575,44 @@ export class WsdotApp {
     }
   }
 
-  /** 8 bits of a salted hash: enough to tell a new code, useless to guess one. */
-  codeFingerprint(code) {
-    return createHash('sha256').update(`${this.persisted.salt}:${code}`).digest('hex').slice(0, 2);
+  /**
+   * A refusal of /data read again late (it was unreadable at the start): it
+   * counts only if nothing was read since with any code, and only for the
+   * code it was written for (its fingerprints, under the salt of that file);
+   * kept under this process's salt. Another code is tried at once.
+   */
+  mergeRefusal(mine, loaded) {
+    if (mine.refused) return mine.refused;
+    if (this.okInProcess || !loaded.refused) return null;
+    const code = this.config?.accessCode;
+    if (!code) return null;
+    if (!fingerprintsMatch(loaded.refused, code, loaded.salt)) {
+      this.logger.info('A new access code: the refusal is lifted');
+      for (const source of this.needed()) this.src[source].forceDue = true;
+      return null;
+    }
+    this.refusedCode = code;
+    return { ...codeFingerprints(code, mine.salt), at: loaded.refused.at };
+  }
+
+  /**
+   * Whether `code` is the refused one. Known whole in this process: any other
+   * code is new. From /data only (an earlier process): its two 8-bit
+   * fingerprints, which another code matches once in 65536 (the button lifts
+   * that case).
+   */
+  isRefusedCode(code) {
+    if (this.refusedCode !== null) return code === this.refusedCode;
+    return fingerprintsMatch(this.persisted.refused, code, this.persisted.salt);
+  }
+
+  /** The refusal lifted (a new code, the button): every needed source tried at once. */
+  liftRefusal() {
+    this.persisted.refused = null;
+    this.refusedCode = null;
+    for (const source of SOURCES) this.src[source].auth = null;
+    this.liftDeniedPauses();
+    for (const source of this.needed()) this.src[source].forceDue = true;
   }
 
   /** A salted fingerprint of a zone: never its coordinates in clear. */
@@ -655,10 +705,7 @@ export class WsdotApp {
       const wait = Math.max(waitMono, lastWall > wall ? REFRESH_MIN * MINUTE : waitWall);
       if (wait > 0) return M.retryLater({ at: formatTime(wall + wait, 'en') });
       this.logger.info('Test button: the refused access code is tried again');
-      this.persisted.refused = null;
-      for (const source of SOURCES) this.src[source].auth = null;
-      this.liftDeniedPauses();
-      for (const source of this.needed()) this.src[source].forceDue = true;
+      this.liftRefusal();
       this.syncFromData();
       this.scheduleCycle(this.gen);
       this.updateStatus();
@@ -790,20 +837,28 @@ export class WsdotApp {
   /**
    * The pauses of the services that refused the code: lifted when the code is
    * refused (no hidden retry later), tried again by the button or replaced.
+   * Whether one was lifted.
    */
   liftDeniedPauses() {
+    let lifted = false;
     for (const source of SOURCES) {
       const entry = this.persisted.sources[source];
       if (entry?.pause?.kind !== 'denied') continue;
       delete entry.pause;
       this.src[source].pauseUntilMono = null;
+      lifted = true;
     }
+    return lifted;
   }
 
   refuse(sources) {
     this.logger.warn(`WSDOT refused the access code (${sources.join(', ')})`);
     this.liftDeniedPauses();
-    this.persisted.refused = { fp: this.codeFingerprint(this.config.accessCode), at: this.now() };
+    this.persisted.refused = {
+      ...codeFingerprints(this.config.accessCode, this.persisted.salt),
+      at: this.now(),
+    };
+    this.refusedCode = this.config.accessCode;
     for (const source of sources) {
       this.src[source].auth = null;
       this.recordFailure(source, { kind: 'denied', status: null });
@@ -1283,6 +1338,22 @@ function emptyState() {
   };
 }
 
+/**
+ * The two 8-bit fingerprints of a refused code kept in /data: one salted hash
+ * under two labels. Together another code matches them once in 65536; each is
+ * too short to guess a code. Never anything longer, never the code.
+ */
+export function codeFingerprints(code, salt) {
+  const eight = (label) =>
+    createHash('sha256').update(`${label}:${salt}:${code}`).digest('hex').slice(0, 2);
+  return { fp: eight('code-a'), fp2: eight('code-b') };
+}
+
+function fingerprintsMatch(refused, code, salt) {
+  const mine = codeFingerprints(code, salt);
+  return refused.fp === mine.fp && refused.fp2 === mine.fp2;
+}
+
 function boundCatalog(catalog) {
   const out = {};
   for (const [id, name] of Object.entries(catalog).slice(0, CATALOG_MAX)) {
@@ -1296,14 +1367,16 @@ export function sanitize(data, wall) {
   const state = emptyState();
   if (!data || typeof data !== 'object') return state;
   if (typeof data.salt === 'string' && /^[0-9a-f]{32}$/.test(data.salt)) state.salt = data.salt;
+  // A refusal without both fingerprints cannot tell a new code: dropped.
+  const eightBits = (fp) => typeof fp === 'string' && /^[0-9a-f]{2}$/.test(fp);
   if (
     data.refused &&
-    typeof data.refused.fp === 'string' &&
-    /^[0-9a-f]{2}$/.test(data.refused.fp) &&
+    eightBits(data.refused.fp) &&
+    eightBits(data.refused.fp2) &&
     isTime(data.refused.at) &&
     data.refused.at <= wall
   ) {
-    state.refused = { fp: data.refused.fp, at: data.refused.at };
+    state.refused = { fp: data.refused.fp, fp2: data.refused.fp2, at: data.refused.at };
   }
   const level = (n) => (Number.isInteger(n) && n >= 0 && n <= PAUSE_LEVEL_MAX ? n : 0);
   for (const source of SOURCES) {

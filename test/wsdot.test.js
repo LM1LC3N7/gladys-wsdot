@@ -161,13 +161,20 @@ test('getJson on a real local server: statuses, refusals, bounded body', async (
     const next = answers.shift();
     res.writeHead(next.status, next.headers ?? { 'content-type': 'application/json' });
     if (next.stream) {
-      // A body far larger than the bound, sent in chunks: cut on the way.
+      // A body larger than the bound (12 MiB of spaces, then `[]`), sent in
+      // chunks: cut on the way. Finite whatever `write` says, so a reader
+      // without a bound gets valid JSON and fails the test, never the memory.
       const chunk = Buffer.alloc(1024 * 1024, 32);
       let sent = 0;
       const push = () => {
-        while (sent < 20 && res.write(chunk)) sent += 1;
-        if (sent < 20) res.once('drain', push);
-        else res.end('[]');
+        while (sent < 12) {
+          sent += 1;
+          if (!res.write(chunk)) {
+            res.once('drain', push);
+            return;
+          }
+        }
+        res.end('[]');
       };
       push();
       return;

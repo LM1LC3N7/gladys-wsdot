@@ -77,8 +77,10 @@ le dernier nombre de places à côté du texte « Aucune traversée annoncée »
 Quand tous les types de données utilisés par la configuration refusent le code, aucun ne l'ayant accepté depuis (HTTP 401, ou les réponses 400 que WSDOT donne à
 un code inconnu), l'intégration arrête de lire : pas de nouvel essai automatique. Elle relit quand vous changez le
 code, ou quand vous pressez **Voir la dernière lecture** (un essai, 5 minutes au moins après la dernière
-tentative). Un code refusé par un service alors qu'un autre l'accepte n'est pas pris pour un refus : seul ce
-service est mis en pause.
+tentative). Un nouveau code est essayé tout de suite ; après un redémarrage, il est distingué du code refusé par deux
+empreintes de 8 bits, qui le confondent une fois sur 65536 (pressez alors le bouton). Un code refusé par un service
+alors qu'un autre l'accepte n'est pas pris pour un refus : seul ce service est mis en pause, jusqu'à la fin de la
+pause ou un nouveau code.
 
 ## Déclencheur de scène
 
@@ -99,7 +101,7 @@ chose ; il ne lit que pour réessayer un code refusé.
 Les zones (qui peuvent être votre domicile) restent dans la configuration et dans Gladys : WSDOT ne reçoit aucune
 position, les alertes de tout l'État sont filtrées ici. `/data` ne garde que des heures, des pauses, une empreinte
 salée de chaque zone, les identifiants des alertes déjà vues, les noms que WSDOT donne à ses trajets, cols et
-terminaux, et 8 bits d'une empreinte salée d'un code refusé (assez pour voir un nouveau code, inutile pour en
+terminaux, et deux empreintes salées de 8 bits d'un code refusé (assez pour voir un nouveau code, inutile pour en
 deviner un).
 
 ## Limites

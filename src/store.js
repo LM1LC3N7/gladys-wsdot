@@ -1,8 +1,8 @@
 // -----------------------------------------------------------------------------
 // The state kept in /data (the only writable place of the container): per
 // source the time of the last attempt (a restart never reads sooner than the
-// interval) and the pause WSDOT asked for; the refusal of an access code (a
-// truncated salted fingerprint, never the code); per zone the alerts already
+// interval) and the pause WSDOT asked for; the refusal of an access code (two
+// 8-bit salted fingerprints, never the code); per zone the alerts already
 // seen (scene trigger); the names WSDOT gives to its routes, passes and
 // terminals (to resolve a name typed by the user before the first read).
 // A small JSON file written through a temporary file and a rename, one save

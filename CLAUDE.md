@@ -45,7 +45,8 @@ scripts/mutants.mjs               mutation check (copies, node_modules copied, p
 ## Rules
 
 - **The access code never leaves `src/wsdot.js` in clear**: never log a URL, never put the code in a status,
-  an error or /data (only 8 bits of a salted hash of a refused code).
+  an error or /data (only two 8-bit salted fingerprints of a refused code;
+  the refused code itself is kept whole in memory only, to tell any other code).
 - **External ids are forever** (`zone:<slot>`, `route:<TravelTimeID>`, `pass:<MountainPassId>`,
   `terminal:<TerminalID>`), as the keys of `config_schema`, actions and the scene trigger.
 - **Never sooner than the interval**, one request at a time, pauses per source; an unknown value is never

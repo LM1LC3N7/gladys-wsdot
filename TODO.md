@@ -71,3 +71,7 @@
 - **Equivalent mutant** (guard kept, no test can kill it): `at !== null` before announcing alerts; without a
   server time no alert time passes the `<= at + 5 min` check either (dates before 2000 are refused).
 - **Not testable without a code**: fake WSDOT server after the official documentation (said in the docs).
+
+## Next patch
+
+- Review r4 minor (`_lots/lot25/reviews/wsdot-r4.md`): cap the per-service `denied` pause at 1 h (or keep the code fingerprint in the pause), so a code changed while the module is stopped never waits up to 6 h on one service.

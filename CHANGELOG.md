@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-03
+
 ### Security
 
 - `ws` 8.23.1 in the lock (GHSA-37g9-w4hg-h9qr, memory exhaustion from unbounded pong replies; dependency of the integration SDK).
@@ -26,5 +28,6 @@ the notes of the version's GitHub Release.
 - Grouped reads (one request per kind of data for the whole state), a pace kept across restarts, a pause per
   kind of data on 429 and server errors, and a refused access code that stops the reads until it is changed.
 
-[Unreleased]: https://github.com/LM1LC3N7/gladys-wsdot/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/LM1LC3N7/gladys-wsdot/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/LM1LC3N7/gladys-wsdot/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LM1LC3N7/gladys-wsdot/releases/tag/v0.1.1

@@ -4,6 +4,7 @@
 // trigger, pauses per source, refusal of the access code, /data.
 // -----------------------------------------------------------------------------
 
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { codeFingerprints } from '../src/app.js';
@@ -31,6 +32,8 @@ import {
   within,
 } from './helpers/setup.js';
 
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
 const ZONE = (key) => F('zone', 1, key);
 
 test('first round: one request per source, 2 s apart, values of every device', async () => {
@@ -50,7 +53,10 @@ test('first round: one request per source, 2 s apart, values of every device', a
   assert.ok(first.url.endsWith(`AccessCode=${CODE}`));
   assert.match(api.calls[3].url, /^https:\/\/www\.wsdot\.wa\.gov\/ferries\/api\/terminals\/rest\//);
   assert.equal(first.init.headers.Accept, 'application/json');
-  assert.match(first.init.headers['User-Agent'], /^gladys-wsdot\/0\.1\.0 \(\+https:\/\/github/);
+  assert.match(
+    first.init.headers['User-Agent'],
+    new RegExp(`^gladys-wsdot/${pkg.version.replaceAll('.', '\\.')} \\(\\+https://github`),
+  );
   assert.equal(first.init.redirect, 'manual');
 
   assert.deepEqual(published(fake, ZONE('alerts')), [2]);
